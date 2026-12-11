@@ -1,0 +1,18 @@
+{
+  "name": "skinwalker-island",
+  "version": "1.0.0",
+  "description": "Multiplayer low-poly first-person deer hunting game with a skinwalker twist (three.js + WebSockets).",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}

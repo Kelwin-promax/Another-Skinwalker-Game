@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skinwalker Island</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="hud" class="hidden">
+    <div id="compass"><div id="compassStrip"></div><div class="compassTick"></div></div>
+    <div id="phaseBox">
+      <div id="phaseLabel">DAY</div>
+      <div id="phaseTime">5:00</div>
+      <div id="misses" title="Real deer killed during the day. At 4, night falls."></div>
+    </div>
+    <div id="feed"></div>
+    <div id="crosshair"></div>
+    <div id="hitmarker">✕</div>
+    <div id="center"><div id="centerBig"></div><div id="centerSmall"></div></div>
+    <div id="bottomLeft">
+      <div id="chatLog"></div>
+      <input id="chatInput" maxlength="140" placeholder="Say something… (Enter to send, Esc to cancel)" autocomplete="off" />
+      <div id="statusLine"></div>
+      <div class="bar"><span>HP</span><div class="track"><div id="hpFill"></div></div><b id="hpText">100</b></div>
+    </div>
+    <div id="bottomRight">
+      <div id="rifleState">RIFLE READY</div>
+      <div id="trapState">BEAR TRAPS 0/3 placed</div>
+      <div id="flashState">FLASHLIGHT ON · ∞ battery [F]</div>
+      <div id="formState"></div>
+    </div>
+    <div id="trappedMsg" class="hidden">CAUGHT IN A BEAR TRAP!</div>
+    <div id="scopeInfo"></div>
+    <div id="prompt"></div>
+    <div id="spectate" class="hidden"></div>
+  </div>
+
+  <div id="beastVision"></div>
+  <div id="vignette"></div>
+  <div id="damage"></div>
+  <div id="fear"></div>
+
+  <div id="scoreboard" class="hidden">
+    <h2>Hunters</h2>
+    <table><thead><tr><th>Name</th><th>Deer</th><th>Hunters</th><th>Skinwalkers</th><th>Deaths</th></tr></thead><tbody id="scoreBody"></tbody></table>
+  </div>
+
+  <div id="death" class="hidden"><h1>YOU DIED</h1><p id="deathBy"></p><p id="deathTimer"></p></div>
+
+  <div id="gameOver" class="hidden"><h1 id="goBig">YOU SURVIVED</h1><p id="goSmall"></p><p id="goTimer"></p></div>
+
+  <div id="pause" class="hidden"><div class="card"><h2>Paused</h2><p>Click to return to the island</p></div></div>
+
+  <div id="menu">
+    <div class="card menuCard">
+      <h1>SKINWALKER<br/><span>ISLAND</span></h1>
+      <p class="tag">Stranded. Armed. Not alone.</p>
+      <div class="row">
+        <input id="nameInput" maxlength="16" placeholder="Your hunter name" autocomplete="off" />
+        <button id="playBtn">PLAY</button>
+      </div>
+      <p id="status"></p>
+      <div class="cols">
+        <div>
+          <h3>Rules</h3>
+          <ul>
+            <li>Every hunter has a <b>sniper</b> (infinite ammo) and <b>bear traps</b>. Wounds heal after <b>8s</b> out of danger.</li>
+            <li>Work together — or shoot each other. Your call.</li>
+            <li><b>One of the 40 deer is a skinwalker.</b> Shoot it during the <b>day</b> and <b>you win</b>.</li>
+            <li>Every <b>wrong deer</b> killed in daylight counts as a miss. <b>4 misses and night falls instantly.</b></li>
+            <li>At <b>night</b> the skinwalker hunts you. It can't be killed: shoot it to drive it off, or trap it to stun it.</li>
+            <li>By day it feeds on other deer — but only when no one is watching. Look for carcasses.</li>
+            <li>Survive a skinwalker's wound for <b>3 dawns</b> and <b>you become one</b>: a deer by day, a monster by night.</li>
+            <li>Hide in a cabin and <b>bar the doors</b>. It will smash its way through doors and windows: shoot it and trap it until dawn.</li>
+            <li>A turned hunter who gets killed comes back human — die again and you only <b>spectate</b>.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Controls</h3>
+          <ul class="keys">
+            <li><kbd>WASD</kbd> move · <kbd>Shift</kbd> sprint</li>
+            <li><kbd>Space</kbd> jump · <kbd>C</kbd> crouch</li>
+            <li><kbd>LMB</kbd> fire · <kbd>RMB</kbd>/<kbd>V</kbd> scope</li>
+            <li><kbd>Scroll</kbd> zoom 2x–16x · <kbd>Shift</kbd> hold breath</li>
+            <li><kbd>E</kbd> place bear trap · <kbd>R</kbd> bar / unbar a door</li>
+            <li><kbd>F</kbd> flashlight (never runs out)</li>
+            <li><kbd>Q</kbd> shapeshift (skinwalkers only)</li>
+            <li><kbd>Tab</kbd> scores · <kbd>T</kbd> chat · <kbd>M</kbd> music</li>
+          </ul>
+        </div>
+      </div>
+      <p class="hint">Tip: the skinwalker doesn't graze. It watches.</p>
+    </div>
+  </div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
