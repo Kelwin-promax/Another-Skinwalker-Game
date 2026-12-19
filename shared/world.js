@@ -271,15 +271,24 @@ export function sightBlocked(ax, ay, az, bx, by, bz) {
 // ---------------------------------------------------------------- props
 const CELL = 10;
 const grid = new Map(), pebbles = new Map();
+grid.near = new Map(); pebbles.near = new Map();
 const gkey = (ix, iz) => ix * 10007 + iz;
 function put(map, o) {
   const k = gkey(Math.floor(o.x / CELL), Math.floor(o.z / CELL));
   if (!map.has(k)) map.set(k, []);
   map.get(k).push(o);
+  map.near.clear();
 }
-function* around(map, x, z) {
-  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
-  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) yield* map.get(gkey(cx + i, cz + j)) || [];
+// Everything in this cell and the eight around it. Asked thousands of times a second, so each answer is kept.
+function around(map, x, z) {
+  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL), k = gkey(cx, cz);
+  let list = map.near.get(k);
+  if (!list) {
+    list = [];
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) list.push(...(map.get(gkey(cx + i, cz + j)) || []));
+    map.near.set(k, list);
+  }
+  return list;
 }
 // Something solid seen from above: an ellipse with half-axes a, b turned by rot. top: world height of its tip.
 function addCollider(x, z, a, b = a, rot = 0, top = Infinity) {

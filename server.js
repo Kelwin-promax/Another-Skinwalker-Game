@@ -85,7 +85,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/shared', express.static(path.join(__dirname, 'shared')));
 app.get('/health', (_req, res) => res.send('ok'));
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
+const wss = new WebSocketServer({ server, maxPayload: 16 * 1024, perMessageDeflate: { threshold: 512, zlibDeflateOptions: { level: 1, memLevel: 7 } } });
 
 const now = () => performance.now() / 1000;
 const rnd = Math.random;
