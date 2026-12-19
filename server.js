@@ -1180,6 +1180,7 @@ wss.on('connection', (ws) => {
     if (m.t === 'join' && !p.joined) {
       p.name = String(m.name || '').replace(/[^\w \-\.]/g, '').trim().slice(0, 16) || 'Hunter' + id;
       p.joined = true; p.alive = true; p.hp = 100;
+      p.partial = !!m.partial;
       send(ws, {
         t: 'welcome', id, color: p.color, spawn: sp, cfg: { maxTraps: CFG.MAX_TRAPS, misses: CFG.MISSES_FOR_NIGHT },
         traps: [...traps.values()].map(trapView), bars: barView(), carcasses: [...carcasses.values()].map(carcassView), rope: ropeView(), ...phaseInfo(),
@@ -1238,6 +1239,21 @@ setInterval(() => {
 // ------------------------------------------------------------------ main loop
 const SKIN_MODE = { hunt: 0, flee: 1, stunned: 2, bash: 3, climb: 4, down: 5, tied: 6, captured: 7 };
 const TICK = 1 / 20;
+// The herd is nearly all of the traffic. A player gets the whole of it once, and from then on only the deer
+// that changed, each of them every other tick.
+let herd = new Map(), beat = 0; // deer id -> the last row sent
+function herdNews(rows) {
+  const next = new Map(), news = [];
+  beat++;
+  for (const r of rows) {
+    const was = herd.get(r[0]);
+    if (was && ((r[0] + beat) % 2 || r.every((v, i) => v === was[i]))) { next.set(r[0], was); continue; }
+    next.set(r[0], r); news.push(r);
+  }
+  const gone = [...herd.keys()].filter((id) => !next.has(id));
+  herd = next;
+  return { news, gone };
+}
 let last = now();
 setInterval(() => {
   const t = now();
@@ -1265,7 +1281,7 @@ setInterval(() => {
   checkPlayerTraps(t);
   updateCargo(t);
 
-  if (!players.size) return;
+  if (!players.size) { herd.clear(); return; }
   const P = [], D = [], S = [];
   for (const p of players.values()) {
     if (!p.joined || p.spectator) continue;
@@ -1288,7 +1304,16 @@ setInterval(() => {
     for (const w of walkers.values()) S.push([w.sid, r2(w.x), r2(w.y), r2(w.z), r2(w.rot), SKIN_MODE[w.mode] ?? 0, (w.collapseAt ? 1 : 0) | (w.original ? 0 : 2), Math.round((w.strain / CFG.ROPE_HOLD) * 100)]);
   }
   for (const c of captives) S.push([c.sid, r2(c.x), r2(c.y), r2(c.z), r2(c.rot), SKIN_MODE.captured, c.original ? 0 : 2, 0]);
-  broadcast({ t: 's', ph: cycle.phase === 'day' ? 0 : 1, tl: Math.ceil(cycle.endsAt - t), m: cycle.misses, k: skinCount(), P, D, S });
+  const snap = { t: 's', ph: cycle.phase === 'day' ? 0 : 1, tl: Math.ceil(cycle.endsAt - t), m: cycle.misses, k: skinCount(), P, S };
+  const { news, gone } = herdNews(D);
+  const part = JSON.stringify({ ...snap, D: news, gone });
+  let whole;
+  for (const p of players.values()) {
+    if (!p.joined || p.ws.readyState !== 1) continue;
+    if (p.partial && p.hasHerd) { p.ws.send(part); continue; }
+    p.hasHerd = true;
+    p.ws.send(whole ??= JSON.stringify({ ...snap, D: [...herd.values()] }));
+  }
 }, TICK * 1000);
 
 server.listen(PORT, () => console.log(`Skinwalker Island running on http://localhost:${PORT}`));

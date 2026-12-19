@@ -11,6 +11,7 @@ const sfx = new Sfx();
 const SHOT_CD = 1.4;
 const TRAP_CD = 0.8;
 const CLAW_CD = 1.0;
+const DEER_STEP = 0.13;      // seconds a deer takes to reach its last known spot: a bit over the 0.1 between updates
 const PROXY = 1000;          // entity ids >= this are players disguised as deer / skinwalkers
 const SCOPE_LENS_DEG = 40;   // angular size of the eyepiece on screen; scope fov = this / zoom
 const ZOOM_MIN = 2, ZOOM_MAX = 16;
@@ -446,10 +447,14 @@ function applySnap(s) {
     if (id === PROXY + me.id) continue; // that deer is me
     dseen.add(id);
     const d = getDeer(id, flags);
-    Object.assign(d, { tx: x, ty: y, tz: z, trot: rot, state: st });
+    Object.assign(d, { tx: x, ty: y, tz: z, trot: rot, state: st, due: DEER_STEP });
     if (d.fresh) Object.assign(d, { x, y, z, rot, fresh: false });
   }
-  for (const [id, d] of [...deers]) if (!dseen.has(id)) { scene.remove(d.model.group); deers.delete(id); }
+  // with a list of the ones gone, the rest of the herd just hasn't changed
+  for (const id of s.gone || [...deers.keys()].filter((i) => !dseen.has(i))) {
+    const d = deers.get(id);
+    if (d) { scene.remove(d.model.group); deers.delete(id); }
+  }
 
   const sseen = new Set();
   for (const [sid, x, y, z, rot, mode, flags = 0, strain = 0] of s.S || []) {
@@ -774,8 +779,11 @@ function updateEntities(dt) {
 
   for (const d of deers.values()) {
     const px = d.x, pz = d.z;
-    d.x += (d.tx - d.x) * k; d.y += (d.ty - d.y) * k; d.z += (d.tz - d.z) * k;
-    d.rot = lerpAngle(d.rot, d.trot, k);
+    // an even pace from one update to the next, so the legs don't stutter
+    const part = d.due > dt ? dt / d.due : 1;
+    d.due -= dt;
+    d.x += (d.tx - d.x) * part; d.y += (d.ty - d.y) * part; d.z += (d.tz - d.z) * part;
+    d.rot = lerpAngle(d.rot, d.trot, part);
     const speed = Math.hypot(d.x - px, d.z - pz) / Math.max(dt, 1e-4);
     d.walk += speed * dt * (speed > 5 ? 1.6 : 3.4);
     const m = d.model;
@@ -1281,7 +1289,7 @@ function play() {
   $('playBtn').disabled = true;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
   net.ws = ws;
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name }));
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, partial: true }));
   ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } onMsg(m); };
   ws.onclose = () => {
     net.ws = null;
