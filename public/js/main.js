@@ -1,8 +1,9 @@
 // Skinwalker Island — client
 import * as THREE from 'three';
 import * as W from '/shared/world.js';
-import { buildWorld } from './world3d.js';
+import { buildWorld, groundAt } from './world3d.js';
 import * as M from './models.js';
+import * as Creatures from './creatures.js';
 import { Sfx } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
@@ -17,6 +18,8 @@ const r2 = (v) => Math.round(v * 100) / 100;
 const r3 = (v) => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+// [distance from its middle to the window frame, how much higher it has to be at that moment]
+const DIVE = [[-1.2, 0.01], [-1, -0.05], [-0.7, 0], [-0.4, -0.05], [-0.1, -0.07], [0.5, -0.07], [0.65, 0.02], [0.95, 0.05], [1.1, 0.11], [1.4, 0.17], [1.6, 0.14], [1.85, -0.07], [2.05, -0.1], [2.28, -0.15]];
 const lerpAngle = (a, b, k) => a + wrapAngle(b - a) * k;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hex = (c) => '#' + (c >>> 0).toString(16).padStart(6, '0');
@@ -45,6 +48,14 @@ const bars = world.cabins.map((cb) => W.OPENINGS.map((o) => {
   cb.group.add(m.group);
   return m;
 }));
+// the rope hangs in one of the cabins; each has the hook
+const ropeCoils = world.cabins.map((cb) => {
+  const r = Creatures.makeRopeCoil();
+  r.group.position.set(W.ROPE_HOOK.x, W.ROPE_HOOK.y, W.ROPE_HOOK.z);
+  r.coil.visible = false;
+  cb.group.add(r.group);
+  return r.coil;
+});
 const OPEN_NAME = ['front door', 'front window', 'front window', 'back window', 'back window', 'side window', 'back door', 'side window', 'side window'];
 function barPos(ci, oi, y = 1.4, off = 0) {
   const info = W.openingInfo(ci, oi, off);
@@ -72,14 +83,37 @@ const flashMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 0), new THRE
 flashMesh.scale.set(1, 1, 2.2);
 flashMesh.visible = false;
 rifle.muzzle.add(flashMesh);
-const claws = M.makeClaws();
+const claws = Creatures.makeClaws();
 claws.group.visible = false;
 vmCam.add(claws.group);
 
 // ---- working rifle scope: a second camera renders a zoomed view onto the eyepiece
 const scopeRT = new THREE.WebGLRenderTarget(512, 512, { samples: 2 });
 const scopeCam = new THREE.PerspectiveCamera(SCOPE_LENS_DEG / 6, 1, 0.1, 1500);
-rifle.eyepiece.material = new THREE.MeshBasicMaterial({ map: scopeRT.texture });
+// The eyepiece only carries the live picture while it is being drawn. The rest of the time it is
+// just dark coated glass, otherwise the last frame seen through it would stay frozen on the lens.
+const lensLive = new THREE.MeshBasicMaterial({ map: scopeRT.texture });
+const lensGlass = new THREE.MeshBasicMaterial({ map: makeGlassTexture() });
+rifle.eyepiece.material = lensGlass;
+function makeGlassTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(50, 42, 4, 64, 64, 66);
+  g.addColorStop(0, '#2c3d55');
+  g.addColorStop(0.45, '#141d2b');
+  g.addColorStop(1, '#05070b');
+  x.fillStyle = g;
+  x.fillRect(0, 0, 128, 128);
+  x.strokeStyle = 'rgba(150,180,215,0.22)'; // a soft glint along the rim
+  x.lineWidth = 5;
+  x.beginPath();
+  x.arc(64, 64, 46, Math.PI * 1.08, Math.PI * 1.55);
+  x.stroke();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 rifle.reticle.material.map = makeReticleTexture();
 rifle.reticle.material.needsUpdate = true;
 function makeReticleTexture() {
@@ -151,12 +185,16 @@ const me = {
 let joined = false, locked = false, chatting = false, reloadOnPlay = false;
 const net = { ws: null, sendT: 0 };
 const phase = { night: false, left: 300, misses: 0, need: 4, skins: 1 };
+const inv = { meat: 0, dosed: 0, rope: 0 };
+const ropeAt = { c: 0, up: 0, spoiled: false }; // spoiled: one tore loose, no skinwalker takes the bait again
+let act = null;                                 // hold-to-use action in progress: { k, t0, dur }
 let nightF = 0, clockT = 0, damageA = 0, fearA = 0, nextBeat = 0, rangeT = 0, scopeDownT = 0;
 let musicI = 0, lastBashNear = -99, lastHurtT = -99, gameOverT = 0, matchOver = false;
 const roster = new Map();
 const remotes = new Map();
 const deers = new Map();
 const corpses = [];
+const carcasses = new Map(); // server id -> the corpse that can still be butchered
 const traps = new Map();
 const effects = [];
 const skins = new Map(); // sid -> skinwalker entity (0 = the island's own, PROXY+id = a turned hunter)
@@ -168,6 +206,7 @@ function lockPointer() {
 function send(msg) { if (net.ws && net.ws.readyState === 1) net.ws.send(JSON.stringify(msg)); }
 
 // ------------------------------------------------------------------ HUD helpers
+let spreadT = -10; // when we last told everyone the infection spread
 let centerTimer = 0;
 function showCenter(big, small = '', color = '#fff', dur = 4) {
   $('centerBig').textContent = big;
@@ -235,10 +274,40 @@ function tracer(a, b) {
   scene.add(t);
   effects.push({ obj: t, life: 0.3, max: 0.3, fadeMat: m, mat: m, geo });
 }
+// blood on the ground: a ring buffer of flat splats, so a bleeding deer leaves a trail to follow
+const SPLATS = 300;
+const splats = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 9).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x5e0909, roughness: 0.35, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), SPLATS);
+splats.frustumCulled = false;
+splats.receiveShadow = true;
+let splatN = 0;
+const splatM = new THREE.Matrix4(), splatQ = new THREE.Quaternion(), splatUp = new THREE.Vector3(0, 1, 0), splatNrm = new THREE.Vector3();
+function clearSplats() {
+  splatM.makeScale(0, 0, 0);
+  for (let i = 0; i < SPLATS; i++) splats.setMatrixAt(i, splatM);
+  splats.instanceMatrix.needsUpdate = true;
+}
+clearSplats();
+scene.add(splats);
+function splat(x, z, size) {
+  const y = groundAt(x, z, splatNrm);
+  splatQ.setFromUnitVectors(splatUp, splatNrm);
+  splatM.compose(new THREE.Vector3(x, y + 0.02, z), splatQ, new THREE.Vector3(size * (0.7 + Math.random() * 0.6), 1, size * (0.7 + Math.random() * 0.6)));
+  splats.setMatrixAt(splatN, splatM);
+  splats.instanceMatrix.needsUpdate = true;
+  splatN = (splatN + 1) % SPLATS;
+}
+const dropGeo = new THREE.SphereGeometry(0.022, 6, 5).scale(1, 1.7, 1), dropMat = new THREE.MeshStandardMaterial({ color: 0x8e0f0f, roughness: 0.2 });
+function drip(pos) {
+  const p = new THREE.Mesh(dropGeo, dropMat);
+  p.position.copy(pos);
+  scene.add(p);
+  effects.push({ obj: p, life: 3, max: 3, vel: new THREE.Vector3((Math.random() - 0.5) * 0.2, 0, (Math.random() - 0.5) * 0.2), grav: 9, floor: groundAt(pos.x, pos.z) });
+}
 function updateEffects(dt) {
   for (let i = effects.length - 1; i >= 0; i--) {
     const e = effects[i];
     e.life -= dt;
+    if (e.floor !== undefined && e.obj.position.y <= e.floor) { splat(e.obj.position.x, e.obj.position.z, 0.07); e.life = 0; }
     if (e.vel) {
       e.vel.y -= (e.grav ?? 0) * dt;
       e.obj.position.addScaledVector(e.vel, dt);
@@ -280,38 +349,75 @@ function getRemote(id) {
 }
 function removeRemote(id) { const r = remotes.get(id); if (r) { scene.remove(r.model.group); remotes.delete(id); } }
 
-function getDeer(id, buck) {
+// flags: 1 buck, 2 bitten (bleeding), 4 not really a deer
+function getDeer(id, flags) {
   let d = deers.get(id);
+  const kind = flags & 5;
+  if (d && d.kind !== kind) { scene.remove(d.model.group); deers.delete(id); d = null; }
   if (!d) {
-    const model = M.makeDeer(!!buck, id);
+    const model = Creatures.makeDeer(flags & 1, id, flags & 4);
+    model.group.rotation.order = 'YXZ';
     scene.add(model.group);
-    d = { model, x: 0, y: 0, z: 0, rot: 0, tx: 0, ty: 0, tz: 0, trot: 0, state: 0, walk: Math.random() * 10, fresh: true, neck: 0 };
+    d = { kind, model, x: 0, y: 0, z: 0, rot: 0, tx: 0, ty: 0, tz: 0, trot: 0, state: 0, walk: Math.random() * 10, fresh: true, neck: 0, tail: 0, dripT: 0 };
     deers.set(id, d);
   }
+  d.bitten = !!(flags & 2);
+  d.model.setBitten(d.bitten);
   return d;
 }
-const CORPSE_DARK = new THREE.MeshStandardMaterial({ color: 0x1a1210, flatShading: true });
-const CORPSE_MAULED = new THREE.MeshStandardMaterial({ color: 0x5a1410, flatShading: true });
-function deerToCorpse(id, x, y, z, rot, tint) {
+const CORPSE_DARK = new THREE.MeshStandardMaterial({ color: 0x1a1210, roughness: 0.9 });
+// c: { x, y, z, rot, buck, bitten }. at: already lying there when we joined
+function deerToCorpse(id, c, { dark, at } = {}) {
   const d = deers.get(id);
-  let model;
-  if (d) { model = d.model; deers.delete(id); }
-  else { model = M.makeDeer(false, id); scene.add(model.group); }
-  model.group.position.set(x, y, z);
-  model.group.rotation.y = rot;
+  const model = d ? d.model : Creatures.makeDeer(c.buck, id);
+  if (d) deers.delete(id); else scene.add(model.group);
+  if (c.bitten) model.setBitten(true);
+  model.group.position.set(c.x, c.y, c.z);
+  model.group.rotation.y = c.rot;
+  model.group.rotation.order = 'YXZ';
   model.hitbox.userData = {};
-  if (tint) {
-    const m = tint === 'mauled' ? CORPSE_MAULED : CORPSE_DARK;
-    let i = 0;
-    model.group.traverse((o) => { if (o.isMesh && o !== model.hitbox && (tint !== 'mauled' || i++ % 2 === 0)) o.material = m; });
-  }
-  corpses.push({ model, t: 0, life: tint === 'mauled' ? 70 : 25 });
+  if (dark) model.group.traverse((o) => { if (o.isMesh && o !== model.hitbox) o.material = CORPSE_DARK; });
+  // it may have to fall a little to the side to find room on the ground
+  const from = d && !at ? { x: d.x, y: d.y, z: d.z, rot: d.rot } : null;
+  const corpse = { obj: model.group, model, t: at ? 9 : 0, life: 30, lie: W.layOn(c.x, c.z, c.rot, W.BODIES.carcass), from, to: { x: c.x, y: c.y, z: c.z, rot: c.rot } };
+  if (from) { model.group.position.set(from.x, from.y, from.z); model.group.rotation.y = from.rot; }
+  corpses.push(corpse);
+  return corpse;
+}
+// a deer shot by a hunter: it lies there until someone butchers it or it rots away
+function addCarcass(c, at) {
+  const corpse = deerToCorpse(c.deer ?? c.id, c, { at });
+  corpse.life = Infinity;
+  carcasses.set(c.id, { ...c, corpse });
+  if (c.cut) cutCarcass(c.id);
+}
+function cutCarcass(id) {
+  const c = carcasses.get(id);
+  if (!c) return;
+  c.cut = 1;
+  scene.remove(c.corpse.obj);
+  const r = Creatures.makeRemains();
+  r.position.set(c.x, groundAt(c.x, c.z, splatNrm), c.z);
+  r.quaternion.setFromUnitVectors(splatUp, splatNrm).multiply(splatQ.setFromAxisAngle(splatUp, c.rot));
+  scene.add(r);
+  Object.assign(c.corpse, { obj: r, model: null });
+}
+function removeCarcass(id) {
+  const c = carcasses.get(id);
+  if (c) { c.corpse.life = 0; carcasses.delete(id); }
+}
+function clearCorpses() {
+  for (const c of corpses) scene.remove(c.obj);
+  corpses.length = 0;
+  carcasses.clear();
+  clearSplats();
 }
 
-function getSkin(sid) {
+// flags: 1 poisoned, 2 was an ordinary deer until it got bitten
+function getSkin(sid, flags = 0) {
   let s = skins.get(sid);
   if (!s) {
-    const model = M.makeSkinwalker();
+    const model = Creatures.makeSkinwalker(!!(flags & 2));
     model.hitbox.userData = { type: 'skin', sid };
     scene.add(model.group);
     s = { sid, model, x: 0, y: 0, z: 0, rot: 0, tx: 0, ty: 0, tz: 0, trot: 0, mode: 0, anim: 0, fresh: true };
@@ -336,33 +442,76 @@ function applySnap(s) {
   for (const id of [...remotes.keys()]) if (!seen.has(id)) removeRemote(id);
 
   const dseen = new Set();
-  for (const [id, x, y, z, rot, st, buck] of s.D) {
+  for (const [id, x, y, z, rot, st, flags] of s.D) {
     if (id === PROXY + me.id) continue; // that deer is me
     dseen.add(id);
-    const d = getDeer(id, buck);
+    const d = getDeer(id, flags);
     Object.assign(d, { tx: x, ty: y, tz: z, trot: rot, state: st });
     if (d.fresh) Object.assign(d, { x, y, z, rot, fresh: false });
   }
   for (const [id, d] of [...deers]) if (!dseen.has(id)) { scene.remove(d.model.group); deers.delete(id); }
 
   const sseen = new Set();
-  for (const [sid, x, y, z, rot, mode] of s.S || []) {
+  for (const [sid, x, y, z, rot, mode, flags = 0, strain = 0] of s.S || []) {
     if (sid === PROXY + me.id) continue; // that monster is me
     sseen.add(sid);
-    const e = getSkin(sid);
+    const e = getSkin(sid, flags);
+    if (mode < DOWN) e.lie = null;
+    else if (e.mode !== mode || !e.lie) e.lie = W.layOn(x, z, rot, W.BODIES.fallen);
+    e.model.setTied(mode === TIED || mode === CAPTURED);
+    e.poisoned = !!(flags & 1);
+    e.strain = strain;
     if (e.fresh || Math.hypot(x - e.x, z - e.z) > 20) Object.assign(e, { x, y, z, rot, fresh: false }); // teleport
     Object.assign(e, { tx: x, ty: y, tz: z, trot: rot, mode });
   }
   for (const [sid, e] of [...skins]) if (!sseen.has(sid)) { scene.remove(e.model.group); skins.delete(sid); }
 }
 
+const DOWN = 5, TIED = 6, CAPTURED = 7; // skinwalker modes from here up can't hurt anyone
 function nearestSkin() {
   let best = null, bd = Infinity;
   for (const e of skins.values()) {
+    if (e.mode >= DOWN) continue;
     const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z);
     if (d < bd) { bd = d; best = e; }
   }
   return [best, bd];
+}
+
+// On all fours: for every angle of the shoulder (or hip) there is one bend of the elbow (or knee) that
+// puts the hand (or hoof) on the ground. They go through these, so nothing digs in as it walks.
+const ELBOW = [[-2.5, -0.33], [-2.3, -0.62], [-2.1, -0.92], [-1.9, -1.39], [-1.8, -1.75]], KNEE = [[-1.9, 2.32], [-1.7, 2.38], [-1.5, 2.44], [-1.1, 2.41]];
+function bendAt(table, a) {
+  const i = clamp(table.findIndex((p) => p[0] >= a), 1, table.length - 1), [a0, b0] = table[i - 1], [a1, b1] = table[i];
+  return b0 + (b1 - b0) * clamp((a - a0) / (a1 - a0), 0, 1);
+}
+function crawlArm(ph, amp, room, curl = 0.2) {
+  const a = -1.92 - room * 0.14 + Math.sin(ph) * (0.05 + room * 0.17) * amp;
+  return [a - Math.max(0, -Math.cos(ph)) * 0.1 * amp, bendAt(ELBOW, a), curl]; // lifted on its way forward
+}
+function crawlLeg(ph, amp) {
+  const a = -1.52 + Math.sin(ph) * 0.33 * amp;
+  return [a, bendAt(KNEE, a) + Math.max(0, -Math.cos(ph)) * 0.28 * amp, -0.55];
+}
+
+// Where did the hands and hooves really end up? Anything that went into a slope, a trunk or a wall gets
+// pulled back: hands fold up towards the chest, legs bend at the knee.
+const HAND = new THREE.Vector3(0, -0.62, 0.2), HOOF = new THREE.Vector3(0, -0.64, 0.1), limbV = new THREE.Vector3();
+function groundLimbs(e, dt, speed, arm, leg) {
+  const m = e.model, fix = e.limbs ??= [0, 0, 0, 0, 0, 0], k = Math.min(1, dt * 15);
+  const ahead = speed * 0.1, fx = Math.sin(e.rot) * ahead, fz = Math.cos(e.rot) * ahead;
+  for (let i = 0; i < 4; i++) {
+    const isHand = i < 2, joint = isHand ? m.arms[i].wrist : m.legs[i - 2].ankle;
+    limbV.copy(isHand ? HAND : HOOF).applyMatrix4(joint.matrixWorld);
+    const { x, y, z } = limbV, ground = Math.max(W.height(x, z), W.height(x + fx, z + fz)) + (isHand ? 0.08 : 0);
+    const under = ground - y;
+    fix[i] = clamp(fix[i] + (under > 0 ? under * 1.3 : under * 0.2) * k, 0, isHand ? 1.5 : 1.2);
+    if (!isHand) { leg[i - 2][1] += fix[i]; continue; }
+    const [cx, cz] = W.collide(x + fx * 0.5, z + fz * 0.5, 0.15, true), inside = Math.hypot(cx - x - fx * 0.5, cz - z - fz * 0.5);
+    fix[i + 4] = clamp(fix[i + 4] + (inside > 0.01 ? (inside + 0.1) * 1.5 : -fix[i + 4] * 0.2) * k, 0, 1);
+    arm[i][0] += fix[i + 4] * 0.9 - fix[i] * 0.15;
+    arm[i][1] -= fix[i + 4] * 1.1 + fix[i];
+  }
 }
 
 // ---- skinwalker body language: stalking, sprinting, convulsing, battering doors, crawling in
@@ -377,66 +526,146 @@ function animateSkin(e, dt, speed) {
   const twitch = Math.sin(t * 1.3 + e.sid) > 0.9 ? Math.sin(t * 63) * 0.4 : 0;
   let torsoX = 0.55 + Math.min(0.5, speed * 0.05), neckX = -0.5 - Math.min(0.4, speed * 0.03), headX = 0;
   let headZ = Math.sin(t * 0.7 + e.sid) * 0.25 + twitch, jawX = 0.1 + Math.max(0, Math.sin(t * 2.3)) * 0.12, rootY = 0;
-  const reach = Math.min(1, speed / 8);
+  // it only stretches out its arms and neck as far as there is room in front of it
+  const sinR = Math.sin(e.rot), cosR = Math.cos(e.rot);
+  const ahead = (side, y) => clamp((W.reach(e.x + cosR * side, e.z - sinR * side, sinR, cosR, e.y + y, 5) - 2.3 - speed * 0.07) / 1.5, 0, 1);
+  const hand = m.arms.map((A) => Math.min(ahead(A.s * 0.75, 1), ahead(A.s * 0.75, 2.2))), room = Math.min(ahead(0, 2.2), ...hand);
+  torsoX = 0.35 + (torsoX - 0.35) * (0.4 + room * 0.6);
+  const reach = hand.map((r) => Math.min(1, speed / 8) * r);
+  // indoors, under a porch and among low branches it comes down on all fours
+  if (W.cramped(e.x, e.z)) e.lowT = clockT + 0.8;
+  const low = clockT < (e.lowT ?? 0);
+  let rootZ = 0, neckY = 0, neckZ = 0, headY = 0, pin = 0.12;
   let arm = [
-    [-0.25 - reach * 1.0 + Math.sin(g) * 0.6 * amp, -0.35 - reach * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
-    [-0.25 - reach * 1.0 - Math.sin(g) * 0.6 * amp, -0.35 - reach * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
+    [-0.25 - reach[0] + Math.sin(g) * 0.6 * amp * (0.3 + hand[0] * 0.7), -0.35 - reach[0] * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
+    [-0.25 - reach[1] - Math.sin(g) * 0.6 * amp * (0.3 + hand[1] * 0.7), -0.35 - reach[1] * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
   ];
   let leg = [0, 1].map((i) => {
+    // its hands almost drag on the ground: going uphill it has to lift them
+    const gx = e.x + cosR * m.arms[i].s * 0.75, gz = e.z - sinR * m.arms[i].s * 0.75;
+    const rise = Math.min(2, Math.max(0, W.height(gx + sinR * 1.3, gz + cosR * 1.3), W.height(gx + sinR * 2.5, gz + cosR * 2.5)) - e.y);
+    if (rise > 0) { arm[i][0] -= rise * 0.2; arm[i][1] -= rise * 0.6; }
+    arm[i][0] += (1 - hand[i]) * 0.4; // something in the way: they trail behind instead
     const ph = g + i * Math.PI;
     return [-0.6 + Math.sin(ph) * 0.6 * amp, 1.3 + Math.max(0, -Math.cos(ph)) * 0.8 * amp, -0.85 - Math.max(0, Math.sin(ph)) * 0.35 * amp];
   });
   if (speed > 7) rootY = Math.abs(Math.sin(g)) * 0.15;
+  const step = 0.8 + speed * 0.08; // on a steep slope it rides higher, so the uphill leg has room
+  rootY += clamp((Math.max(W.height(e.x + sinR * step, e.z + cosR * step), W.height(e.x - sinR * 0.8, e.z - cosR * 0.8)) - e.y) * 0.45, 0, 0.6);
+  if (low) {
+    // the antlers lie flat along its back, the skull juts out between its arms
+    torsoX = 1.65; neckX = -1.29; headX = -1.1 + Math.sin(t * 1.1) * 0.06; headZ *= 0.35; rootY = -0.81; rootZ = -1.6;
+    arm = [crawlArm(g, amp, hand[0]), crawlArm(g + Math.PI, amp, hand[1])];
+    leg = [crawlLeg(g + Math.PI, amp), crawlLeg(g, amp)];
+  }
 
   if (mode === 2) {
     // stunned: convulsing, limbs jerking at random
     torsoX = 1.1 + Math.sin(t * 37) * 0.1; neckX = -0.1 + Math.sin(t * 23) * 0.25; headZ = Math.sin(t * 31) * 0.6; jawX = 0.55 + Math.sin(t * 19) * 0.25;
     arm = [[-0.6 + Math.sin(t * 17) * 0.9, -1.2 + Math.sin(t * 13) * 0.5, 1], [-0.6 + Math.sin(t * 19 + 2) * 0.9, -1.1 + Math.sin(t * 11) * 0.5, 1]];
-    leg = [[-1.0, 1.9, -0.6], [-0.8 + Math.sin(t * 29) * 0.15, 1.8, -0.6]];
-    rootY = -0.35;
+    if (low) {
+      torsoX = 1.6 + Math.sin(t * 37) * 0.05; neckX = -1.25 + Math.sin(t * 23) * 0.12; headZ *= 0.4;
+      arm = [crawlArm(t * 17, 0.6, hand[0], 1), crawlArm(t * 19 + 2, 0.6, hand[1], 1)];
+    } else {
+      leg = [[-1.0, 1.9, -0.6], [-0.8 + Math.sin(t * 29) * 0.15, 1.8, -0.6]];
+      rootY = -0.35;
+    }
   } else if (mode === 3) {
     const kk = clockT - (e.bashT ?? -9);
     if (e.bashKind === 'window') {
       // shoves its arms through the window and rakes at the boards, jaw working
       const jab = kk < 0.3 ? Math.sin((kk / 0.3) * Math.PI) : 0;
-      torsoX = 0.8 + jab * 0.15; neckX = -0.8; headX = -0.15 + jab * 0.2;
-      arm = [
-        [-1.5 - jab * 0.35 + Math.sin(t * 11) * 0.22, -0.25 + Math.sin(t * 11) * 0.45, 0.9 + Math.sin(t * 15) * 0.4],
-        [-1.5 - jab * 0.35 + Math.sin(t * 11 + 2.6) * 0.22, -0.25 + Math.sin(t * 11 + 2.6) * 0.45, 0.9 + Math.sin(t * 15 + 2) * 0.4],
-      ];
+      torsoX = 1.48 + jab * 0.04; neckX = -1.13; headX = -1.1 + jab * 0.1; rootY = -0.93; rootZ = -1.3 + jab * 0.08;
+      const rake = (p) => [-2.58 - jab * 0.04 + Math.sin(t * 11 + p) * 0.05, -0.82 + Math.sin(t * 11 + p) * 0.08, 0.36 + Math.sin(t * 15 + p) * 0.22];
+      arm = [rake(0), rake(2.6)];
       jawX = 0.4 + Math.sin(t * 8) * 0.3;
-      headZ = Math.sin(t * 5) * 0.45 + twitch;
-      leg = [[-0.9, 1.6, -0.7], [-0.7, 1.5, -0.8]];
+      headZ = Math.sin(t * 5) * 0.15 + twitch * 0.3;
+      leg = [[-1.64, 1.04, 0], [-1.5, 1.04, -0.1]];
     } else {
-      // rears up to its full height, arms over its head… then throws its whole weight at the door
+      // draws back as far as the porch roof lets it… then throws its whole weight at the door
       const up = kk < 0.16 ? 0 : clamp((kk - 0.35) / 0.55, 0, 1);
       const e2 = up * up * (3 - 2 * up);
-      torsoX = 1.05 - e2 * 1.15; neckX = -0.3 - e2 * 0.5; headX = -e2 * 0.35 + (kk < 0.3 ? 0.4 : 0);
+      torsoX = 1.54 + e2 * 0.05; neckX = -1.25; headX = -1.01 - e2 * 0.09 + (kk < 0.3 ? 0.06 : 0);
       jawX = 0.15 + e2 * 0.7 + (kk < 0.3 ? 0.3 : 0);
-      headZ = (kk < 0.6 ? Math.sin(t * 40) * 0.35 : Math.sin(t * 2) * 0.3) + twitch;
-      const slam = [-1.35, -0.1, 0.2], raised = [-3.0, -0.7, 1.0];
-      arm = [0, 1].map((i) => slam.map((v, j) => v + (raised[j] - v) * e2 + (j === 0 ? Math.sin(t * 9 + i) * 0.05 : 0)));
-      leg = [[-0.95 + e2 * 0.35, 1.7 - e2 * 0.4, -0.7], [-0.4 + e2 * 0.1, 1.4, -0.9]];
-      rootY = -0.1 + e2 * 0.15;
+      headZ = (kk < 0.6 ? Math.sin(t * 40) * 0.12 : Math.sin(t * 2) * 0.1) + twitch * 0.3;
+      rootY = -0.97; rootZ = -1.72 - e2 * 0.4;
+      arm = [0, 1].map((i) => [-2.46 + e2 * 0.25 + Math.sin(t * 9 + i) * 0.04, -1.3 - e2 * 0.35, 0.3 + e2 * 0.6]);
+      leg = [[-0.83 - e2 * 0.3, 2.24, -0.2], [-0.83 - e2 * 0.15, 2.24, -0.3]];
     }
   } else if (mode === 4) {
     // squeezing through a doorway / scrabbling over a window sill
     const kk = clamp((clockT - (e.climbT ?? 0)) / (e.climbDur || 1), 0, 1);
-    torsoX = 1.4; neckX = -1.05; headZ = twitch;
-    arm = [[-2.3 + Math.sin(t * 13) * 0.45, -0.4, 1], [-2.3 + Math.sin(t * 13 + Math.PI) * 0.45, -0.4, 1]];
-    leg = [[-1.3, 2.2, -0.5], [-1.1 + Math.sin(t * 13) * 0.3, 2.0, -0.5]];
-    rootY = e.climbKind === 'window' ? Math.sin(kk * Math.PI) * 1.1 : -0.45;
+    if (e.climbKind === 'window') {
+      // head first through the hole, stretched out flat. Whatever part of it is passing the frame
+      // decides how high it carries itself, so it threads the opening from claws to hooves.
+      const at = 2.28 - 4.8 * kk, i = DIVE.findIndex((d) => d[0] >= at), [z0, y0] = DIVE[Math.max(0, i - 1)], [z1, y1] = DIVE[Math.max(0, i)];
+      torsoX = 1.87; neckX = -1.15; neckY = -0.05; neckZ = 0.05; headX = -1.37; headY = -0.33; headZ = 0.31;
+      const settle = Math.max(0, 1 - kk * 6); // the arms are already through: they only stretch out
+      rootZ = -0.54; rootY = -0.4 + y0 + (y1 - y0) * clamp((at - z0) / (z1 - z0 || 1), 0, 1);
+      arm = [[-3.4 + Math.sin(t * 13) * 0.05 + settle * 0.35, -0.71, 0], [-3.4 - Math.sin(t * 13) * 0.05 + settle * 0.35, -0.71, 0]];
+      leg = [[1.52 + Math.sin(t * 15) * 0.05, 0.07, 0.11], [1.52 - Math.sin(t * 15) * 0.05, 0.07, 0.11]];
+      pin = 0;
+    } else {
+      torsoX = 1.65; neckX = -1.29; headX = -1.1; headZ = twitch * 0.3; rootY = -0.81; rootZ = -1.6;
+      arm = [crawlArm(t * 13, 1, 1), crawlArm(t * 13 + Math.PI, 1, 1)];
+      leg = [crawlLeg(t * 13 + Math.PI, 1), crawlLeg(t * 13, 1)];
+    }
     jawX = 0.45;
+  }
+
+  let roll = 0, rootX = 0, eye = 1;
+  if (mode >= DOWN) {
+    // flat on its side, the skull twisted round so the antlers lie along the ground:
+    // out cold and curled up, or lashed together and fighting the rope
+    const breath = Math.sin(t * 1.6) * 0.03;
+    if (mode === DOWN) {
+      roll = 1.49; rootX = 2.44; rootY = 0.54; rootZ = -0.77;
+      torsoX = 0.2 + breath; neckX = 0; neckY = 1.07; neckZ = 0.49; headX = 0.8; headY = 1.23; headZ = 0.74; jawX = 0.45 + breath;
+      arm = [[-1.2 + breath, -1.4, 0.4], [-0.06, -1.18, 0.4]];
+      leg = [[-1.3, 0.98, -0.75], [-1.17, 0.82, -0.75]];
+      eye = 0.12 + Math.max(0, breath) * 4;
+    } else {
+      const k = mode === TIED ? 0.05 + (e.strain / 100) * 0.28 : 0, j = (f, p) => Math.sin(t * f + p) * k;
+      roll = 1.6 + j(8, 1) * 0.15; rootX = 2.5; rootY = 0.8 + Math.abs(j(7, 2)) * 0.2; rootZ = 0.39;
+      torsoX = 0.17 + j(9, 0) * 0.6; neckX = -0.8 + j(13, 1) * 0.5; neckY = 0.35; neckZ = -0.25; headX = -0.73 + j(7, 0) * 0.5; headY = -1.1 + j(11, 2) * 0.6; headZ = 0.67;
+      jawX = mode === TIED ? 0.3 + Math.abs(j(6, 0)) * 1.5 : 0.35;
+      arm = [[0.05 + j(17, 0) * 0.2, -0.19, 0.7 + j(15, 0)], [0.05 + j(19, 2) * 0.2, -0.19, 0.7 + j(15, 2)]];
+      leg = [[-0.1 + j(10, 0) * 0.6, 1.2 + j(10, 1), 0], [-0.1 + j(10, 0.4) * 0.6, 1.2 + j(10, 1.4), 0]];
+      pin = -0.04;
+      if (mode === CAPTURED) eye = 0;
+    }
+  } else if (e.poisoned) {
+    // the meat was laced: it sways, its head lolls, it drools
+    roll = Math.sin(t * 2.1) * 0.16;
+    headZ += Math.sin(t * 1.7) * (low ? 0.12 : 0.5);
+    if (low) roll *= 0.4;
+    jawX += 0.35;
+    eye = 0.45 + Math.sin(t * 5) * 0.2;
+    if (clockT > (e.droolT ?? 0)) { e.droolT = clockT + 0.35; puff(m.jaw.getWorldPosition(new THREE.Vector3()), 0x9fce3a, 1, 0.5, 0.7, 0.6); }
   }
   const fast = mode === 3 ? 22 : 12;
   rx(m.torso, torsoX, fast);
   rx(m.neck, neckX, fast);
   rx(m.head, headX, fast);
   m.head.rotation.z += (headZ - m.head.rotation.z) * Math.min(1, dt * 18);
+  m.head.rotation.y += (headY - m.head.rotation.y) * Math.min(1, dt * 8);
+  m.neck.rotation.y += (neckY - m.neck.rotation.y) * Math.min(1, dt * 8);
+  m.neck.rotation.z += (neckZ - m.neck.rotation.z) * Math.min(1, dt * 8);
   rx(m.jaw, jawX, 16);
-  m.root.position.y += (rootY - m.root.position.y) * Math.min(1, dt * 10);
+  const fall = Math.min(1, dt * (mode >= DOWN ? 4 : mode === 4 ? 24 : 10)), sc = m.turned ? 0.86 : 1;
+  rootX *= sc; rootY *= sc; rootZ *= sc;
+  // bullets have to hit it where it is: lying on its side, on all fours or upright
+  const [hx, hy, hz, ...size] = mode >= DOWN ? [-0.3, 0.65, 0.1, 3.8, 0.4, 2] : low || mode === 3 || mode === 4 ? [0, 1.3, 0, 1.35, 0.73, 3.3] : [0, 2.15, 0.6, 1.2, 1.4, 1.7];
+  m.hitbox.position.set(hx, hy, hz);
+  m.hitbox.scale.set(...size);
+  m.root.position.y += (rootY - m.root.position.y) * fall;
+  m.root.position.x += (rootX - m.root.position.x) * fall;
+  m.root.position.z += (rootZ - m.root.position.z) * fall;
+  m.root.rotation.z += (roll - m.root.rotation.z) * fall;
+  if (mode < 3) groundLimbs(e, dt, speed, arm, leg);
   for (let i = 0; i < 2; i++) {
     const A = m.arms[i], L = m.legs[i];
+    A.sh.rotation.z += (A.s * pin - A.sh.rotation.z) * fall;
     rx(A.sh, arm[i][0], fast);
     rx(A.elbow, arm[i][1], fast);
     for (const [j, f] of A.fingers.entries()) rx(f, -0.3 - arm[i][2] - Math.sin(t * 7 + j) * 0.08, 14);
@@ -448,8 +677,56 @@ function animateSkin(e, dt, speed) {
     tg.rotation.x = Math.sin(t * 2.2 + i * 1.3) * 0.18 + Math.min(0.9, speed * 0.08);
     tg.rotation.z = Math.sin(t * 1.7 + i) * 0.12;
   }
-  const glow = 0.25 + nightF * 0.25 + Math.sin(t * 4 + e.sid) * 0.03;
-  for (const s of m.eyes) s.scale.setScalar(glow);
+  e.eye = (e.eye ?? 1) + (eye - (e.eye ?? 1)) * Math.min(1, dt * 4);
+  const glow = (0.25 + nightF * 0.25 + Math.sin(t * 4 + e.sid) * 0.03) * e.eye;
+  for (const s of m.eyes) s.scale.setScalar(Math.max(0.001, glow));
+  m.eyeMat.color.setRGB(0.04 + 0.96 * e.eye, 0.03 * e.eye, 0.01 * e.eye);
+}
+
+// A rifle is 1.4 m long. Close to a wall, a trunk or a rock the barrel has to point up: by this angle.
+const RIFLE_LEN = 1.4;
+function tuckAngle(x, z, yaw, y) {
+  const s = Math.sin(yaw), c = Math.cos(yaw);
+  let free = RIFLE_LEN;
+  for (const side of [0, 0.28]) free = Math.min(free, W.reach(x + c * side, z - s * side, -s, -c, y, RIFLE_LEN)); // it is held on the right
+  return free >= RIFLE_LEN ? 0 : Math.acos(Math.max(0.2, (free - 0.05) / RIFLE_LEN));
+}
+// a yaw for a fallen hunter (who tips over to one side) that doesn't put them through a wall
+function freeSide(x, z, yaw) {
+  let best = yaw, bd = -1;
+  for (let i = 0; i < 8; i++) {
+    const a = yaw + i * Math.PI / 4;
+    const free = W.reach(x, z, Math.cos(a), -Math.sin(a), W.height(x, z) + 0.3, 2);
+    if (free > bd + 0.05) { bd = free; best = a; }
+  }
+  return best;
+}
+
+// graze, walk, bound away with the tail up, freeze and stare… or be fed on
+function animateDeer(d, dt, speed) {
+  const m = d.model, t = clockT, st = d.state, amp = Math.min(0.75, speed * 0.14), gallop = speed > 5;
+  const phases = [0, gallop ? 0.4 : Math.PI, Math.PI, gallop ? Math.PI + 0.4 : 0];
+  for (let i = 0; i < 4; i++) {
+    const ph = d.walk + phases[i], lift = Math.max(0, -Math.cos(ph)) * amp;
+    m.legs[i].rotation.x = Math.sin(ph) * amp;
+    m.knees[i].rotation.x = i < 2 ? lift * 1.7 : -lift * 1.2; // front knees fold back, hocks fold forward
+  }
+  const bitten = st === 6, drinking = st === 5, graze = st === 0;
+  const neckT = graze ? 2.3 : drinking ? 0.62 : bitten ? -0.35 : st === 3 ? -0.3 : gallop ? 0.35 : 0.12;
+  d.neck += (neckT - d.neck) * Math.min(1, dt * (bitten ? 8 : 3));
+  m.neck.rotation.x = d.neck + (graze ? Math.sin(t * 6 + d.walk) * 0.04 : drinking ? Math.sin(t * 5) * 0.07 : 0);
+  m.neck.rotation.z = bitten ? Math.sin(t * 31) * 0.05 + 0.25 : 0;
+  // the head keeps level while the neck moves
+  m.head.rotation.x = graze ? -0.8 + Math.sin(t * 9 + d.walk) * 0.06 : drinking ? -0.35 + Math.sin(t * 5 + 1) * 0.06 : gallop ? -0.3 : -0.08;
+  m.head.rotation.y = st === 4 || st === 1 ? Math.sin(t * 0.5 + d.walk) * 0.25 : 0;
+  const pitch = graze ? 0.13 : gallop ? Math.sin(d.walk) * 0.1 : 0;
+  m.root.rotation.x += (pitch - m.root.rotation.x) * Math.min(1, dt * 8);
+  m.root.rotation.z = bitten ? Math.sin(t * 37) * 0.02 : 0;
+  m.root.position.y = gallop ? Math.abs(Math.sin(d.walk)) * 0.16 : Math.max(0, m.root.rotation.x) * 0.5; // leaning down must not push its hooves into the ground
+  // a frightened whitetail throws its tail up like a flag; the impostor never does
+  const tailT = m.uncanny ? 0 : st === 2 || bitten ? 2.5 : Math.max(0, Math.sin(t * 0.9 + d.walk * 3) - 0.93) * 12;
+  d.tail += (tailT - d.tail) * Math.min(1, dt * 9);
+  m.tail.rotation.set(d.tail, 0, d.tail > 1 ? Math.sin(t * 12) * 0.25 : m.uncanny ? 0 : Math.sin(t * 7 + d.walk) * 0.12);
 }
 
 function updateEntities(dt) {
@@ -468,7 +745,12 @@ function updateEntities(dt) {
     m.legs[0].rotation.x = Math.sin(r.walk) * amp;
     m.legs[1].rotation.x = -Math.sin(r.walk) * amp;
     m.body.scale.y = crouch ? 0.7 : 1;
-    m.arms.rotation.x = -r.pitch;
+    m.arms.rotation.x = -Math.max(r.pitch, alive ? tuckAngle(r.x, r.z, r.yaw, r.y + (crouch ? 1 : 1.42)) : 0);
+    if (!alive) {
+      // falls towards wherever there is room
+      r.fallYaw ??= freeSide(r.x, r.z, r.yaw);
+      m.body.rotation.y = r.fallYaw + Math.PI;
+    } else r.fallYaw = undefined;
     m.body.rotation.z = alive ? 0 : Math.PI / 2;
     m.body.position.y = alive ? 0 : 0.3;
     const dist = Math.hypot(r.x - me.pos.x, r.z - me.pos.z);
@@ -499,22 +781,41 @@ function updateEntities(dt) {
     const m = d.model;
     m.group.position.set(d.x, d.y, d.z);
     m.group.rotation.y = d.rot;
-    const amp = Math.min(0.75, speed * 0.14);
-    const gallop = speed > 5;
-    m.legs[0].rotation.x = Math.sin(d.walk) * amp;
-    m.legs[1].rotation.x = Math.sin(d.walk + (gallop ? 0.4 : Math.PI)) * amp;
-    m.legs[2].rotation.x = Math.sin(d.walk + Math.PI) * amp;
-    m.legs[3].rotation.x = Math.sin(d.walk + (gallop ? Math.PI + 0.4 : 0)) * amp;
-    const eating = d.state === 5;
-    const neckT = d.state === 0 || eating ? 1.15 : d.state === 3 ? -0.3 : d.state === 2 ? -0.15 : 0.15;
-    d.neck += (neckT - d.neck) * Math.min(1, dt * 3);
-    m.neck.rotation.x = d.neck + (d.state === 0 ? Math.sin(clockT * 6 + d.walk) * 0.05 : eating ? Math.sin(clockT * 14) * 0.18 : 0);
+    d.dist = Math.hypot(d.x - camera.position.x, d.z - camera.position.z);
+    m.group.visible = d.dist < scene.fog.far + 20; // the far side of the island is lost in the haze anyway
+    if (!m.group.visible) continue;
+    if (d.dist < 90) {
+      // stand square on a slope, so no hoof sinks in or hangs in the air
+      const s = Math.sin(d.rot), c = Math.cos(d.rot), at = (f, r) => W.height(d.x + s * f + c * r, d.z + c * f - s * r);
+      const front = at(0.42, 0), back = at(-0.47, 0), tilt = -Math.atan2(front - back, 0.89), lean = Math.atan2(at(0, 0.3) - at(0, -0.3), 0.6) * 0.6;
+      d.tilt = (d.tilt ?? tilt) + (tilt - (d.tilt ?? tilt)) * k; d.lean = (d.lean ?? lean) + (lean - (d.lean ?? lean)) * k;
+      m.group.rotation.x = d.tilt; m.group.rotation.z = d.lean;
+      m.group.position.y = d.y + (front * 0.53 + back * 0.47 - at(0, 0)) * 0.9;
+    }
+    animateDeer(d, dt, speed);
+    if (d.bitten && d.dist < 130 && clockT > d.dripT) {
+      d.dripT = clockT + 0.25 + Math.random() * 0.55;
+      m.group.updateMatrixWorld();
+      drip(m.biteAt(Math.random() < 0.6 ? 1 : -1, tmpV));
+    }
   }
   for (let i = corpses.length - 1; i >= 0; i--) {
     const c = corpses[i];
     c.t += dt;
-    c.model.group.rotation.z = Math.min(1, c.t * 2.5) * (Math.PI / 2) * 0.95;
-    if (c.t > c.life) { scene.remove(c.model.group); corpses.splice(i, 1); }
+    if (c.model) {
+      // it topples over, its legs fold and its neck goes slack
+      const k = Math.min(1, c.t * 2.5), m = c.model;
+      const a = c.from || c.to;
+      c.obj.position.set(a.x + (c.to.x - a.x) * k, a.y + (c.lie.y - a.y) * k, a.z + (c.to.z - a.z) * k);
+      c.obj.rotation.y = lerpAngle(a.rot, c.to.rot, k);
+      c.obj.rotation.x += (c.lie.tilt - c.obj.rotation.x) * k;
+      c.obj.rotation.z = k * ((Math.PI / 2) * 0.97 + c.lie.lean);
+      m.root.position.set(0.2 * k, -0.95 * k, 0); // in the tipped-over frame: lifted off the ground, centred
+      m.neck.rotation.x += (0.35 - m.neck.rotation.x) * k;
+      for (let j = 0; j < 4; j++) { m.legs[j].rotation.x = [-0.5, -0.2, 0.35, 0.1][j] * k; m.knees[j].rotation.x = [0.7, 0.4, -0.5, -0.2][j] * k; }
+      m.tail.rotation.x = 0.3 * k;
+    }
+    if (c.t > c.life) { scene.remove(c.obj); corpses.splice(i, 1); }
   }
   for (const t of traps.values()) t.model.update(dt);
 
@@ -525,8 +826,17 @@ function updateEntities(dt) {
     e.rot = lerpAngle(e.rot, e.trot, k);
     const speed = Math.hypot(e.x - px, e.z - pz) / Math.max(dt, 1e-4);
     e.anim += speed * dt * 1.25;
-    m.group.position.set(e.x, e.y, e.z);
-    m.group.rotation.y = e.rot;
+    // on all fours (or flat on the ground) the whole length of it follows the slope
+    let tilt = 0, lean = 0, lift = 0;
+    if (e.lie) { tilt = e.lie.tilt; lean = e.lie.lean; lift = e.lie.y - e.y; }
+    else if (clockT < (e.lowT ?? 0) && e.mode !== 4) {
+      const lie = W.layOn(e.x, e.z, e.rot, W.BODIES.crawling);
+      tilt = lie.tilt; lean = lie.lean; lift = lie.y - e.y;
+    }
+    e.tilt = (e.tilt ?? 0) + (tilt - (e.tilt ?? 0)) * k; e.lift = (e.lift ?? 0) + (lift - (e.lift ?? 0)) * k;
+    e.lean = (e.lean ?? 0) + (lean - (e.lean ?? 0)) * k;
+    m.group.position.set(e.x, e.y + e.lift, e.z);
+    m.group.rotation.set(e.tilt, e.rot, e.lean, 'YXZ');
     animateSkin(e, dt, speed);
   }
   const [ns] = nearestSkin();
@@ -580,6 +890,40 @@ function toggleLock() {
   if (b && W.BARRIERS[b.ci][b.oi].hp > 0) send({ t: 'lock', c: b.ci, o: b.oi });
 }
 
+// ------------------------------------------------------------------ butchering, poison, bait, rope
+const roomForMeat = () => inv.meat + inv.dosed < 4;
+// What holding [G] would do right here: { k, id, text }, or only a hint when something is missing.
+function interaction() {
+  if (!me.alive || me.form !== 'human' || matchOver) return null;
+  const dist = (o) => Math.hypot(o.x - me.pos.x, o.z - me.pos.z);
+  const nearest = (list, max) => { let best = null; for (const o of list) { const d = dist(o); if (d < max) { max = d; best = o; } } return best; };
+  const down = nearest([...skins.values()].filter((e) => e.mode === DOWN), 3.8);
+  if (down) return inv.rope ? { k: 'tie', id: down.sid, text: 'tie it up' } : { text: 'YOU NEED THE ROPE · it hangs in one of the cabins' };
+  if (ropeAt.up) {
+    const [x, z] = W.cabinToWorld(W.CABINS[ropeAt.c], W.ROPE_HOOK.x, W.ROPE_HOOK.z);
+    if (dist({ x, z }) < 2.6) return { k: 'rope', id: 0, text: 'take the rope' };
+  }
+  if (!ropeAt.spoiled && (inv.meat || inv.dosed)) {
+    const tr = nearest([...traps.values()].filter((o) => o.armed && (inv.dosed ? o.bait !== 2 : !o.bait)), 2.8);
+    if (tr) return { k: 'bait', id: tr.id, text: inv.dosed ? 'bait the trap with poisoned meat' : 'bait the trap with raw meat' };
+  }
+  const c = nearest([...carcasses.values()].filter((o) => !o.cut), 3);
+  if (c) return roomForMeat() ? { k: 'butcher', id: c.id, text: 'butcher the deer' } : { text: 'YOU CAN\'T CARRY MORE MEAT' };
+  return null;
+}
+let using = false; // the key is down and we asked the server to start something
+function startUse(k, id) { using = true; send({ t: 'use', k, id }); }
+function stopUse() { if (!using) return; using = false; act = null; send({ t: 'unuse' }); }
+function setRope(r) {
+  Object.assign(ropeAt, { c: r.c, up: r.up });
+  ropeCoils.forEach((o, i) => { o.visible = !!r.up && i === r.c; });
+}
+const ACT_LABEL = { butcher: 'BUTCHERING', poison: 'POISONING THE MEAT', bait: 'BAITING THE TRAP', rope: 'TAKING THE ROPE', tie: 'TYING IT UP' };
+function setTrapBait(t, bait) {
+  t.bait = bait;
+  t.model.setBait(bait, bait ? Creatures.makeMeat(bait === 2) : null);
+}
+
 // ------------------------------------------------------------------ traps
 function addTrap(t) {
   if (traps.has(t.id)) return;
@@ -589,7 +933,9 @@ function addTrap(t) {
   model.setClosed(!t.armed);
   model.update(1);
   scene.add(model.group);
-  traps.set(t.id, { ...t, model });
+  const tr = { ...t, model };
+  traps.set(t.id, tr);
+  if (t.bait) setTrapBait(tr, t.bait);
 }
 function removeTrap(id) { const t = traps.get(id); if (t) { scene.remove(t.model.group); traps.delete(id); } }
 
@@ -601,11 +947,14 @@ function onMsg(m) {
       phase.night = m.phase === 'night'; phase.left = m.left; phase.misses = m.misses; phase.need = m.need;
       nightF = phase.night ? 1 : 0;
       for (const t of m.traps) addTrap(t);
+      for (const c of m.carcasses || []) addCarcass(c, true);
+      ropeAt.spoiled = !!m.spoiled;
+      if (m.rope) setRope(m.rope);
       applyBars(m.bars || []);
       spawnAt(m.spawn);
       $('menu').classList.add('hidden');
       $('hud').classList.remove('hidden');
-      showCenter(phase.night ? 'NIGHT' : 'DAY ' + m.round, phase.night ? 'Something is hunting. Find light.' : 'One of the deer is not a deer. Find it.', phase.night ? '#ff4a3a' : '#fff', 5);
+      showCenter(phase.night ? 'NIGHT' : 'DAY ' + m.round, phase.night ? 'Something is hunting. Find light.' : 'Somewhere in the herd, something is only pretending to be a deer.', phase.night ? '#ff4a3a' : '#fff', 5);
       break;
     case 's': applySnap(m); break;
     case 'roster':
@@ -660,27 +1009,36 @@ function onMsg(m) {
     }
     case 'respawn': spawnAt(m.spawn); break;
     case 'deerDown': {
-      const pos = new THREE.Vector3(m.x, m.y + 1, m.z);
-      deerToCorpse(m.id, m.x, m.y, m.z, m.rot, false);
+      const c = m.c, pos = new THREE.Vector3(c.x, c.y + 1, c.z);
+      addCarcass({ ...c, deer: m.id });
       puff(pos, 0x8a0e0e, 14, 3);
-      sfx.thud([m.x, m.y, m.z]);
+      for (let i = 0; i < 5; i++) splat(c.x + (Math.random() - 0.5) * 1.4, c.z + (Math.random() - 0.5) * 1.4, 0.1 + Math.random() * 0.14);
+      sfx.thud([c.x, c.y, c.z]);
       if (!phase.night) {
         phase.misses = m.misses;
-        addFeed(`${pname(m.by, m.byId)} shot a deer… <span style="color:#ff6a5a">just a deer (${m.misses}/${m.need})</span>`);
+        addFeed(`${pname(m.by, m.byId)} shot a ${c.bitten ? 'bitten ' : ''}deer… <span style="color:#ff6a5a">${c.bitten ? 'it hadn\'t turned yet' : 'just a deer'} (${m.misses}/${m.need})</span>`);
         if (m.misses === m.need - 1) showCenter('THE FOREST IS WATCHING', 'One more wrong kill and night falls.', '#ff8a5a', 4);
-        else if (m.byId === me.id && m.misses < m.need) showCenter('', 'Just a deer. The skinwalker is still out there.', '#ddd', 3);
+        else if (m.byId === me.id && m.misses < m.need) showCenter('', c.bitten ? 'It was bitten, but it was still a deer. That counts against you.' : 'Just a deer. The skinwalker is still out there.', '#ddd', 3);
       } else addFeed(`${pname(m.by, m.byId)} shot a deer`);
       break;
     }
-    case 'deerEaten': {
-      // no announcement. you only find what's left.
-      deerToCorpse(m.id, m.x, m.y, m.z, m.rot, 'mauled');
-      puff(new THREE.Vector3(m.x, m.y + 0.6, m.z), 0x6a0808, 18, 2.5, 1.2);
-      if (Math.hypot(m.x - me.pos.x, m.z - me.pos.z) < 60) sfx.thud([m.x, m.y, m.z]);
+    case 'deerBitten': {
+      // no announcement. the deer walks away from it, dripping
+      const d = deers.get(m.id);
+      if (d) { d.bitten = true; d.model.setBitten(true); }
+      puff(new THREE.Vector3(m.x, m.y + 1.2, m.z), 0x8a0a0a, 12, 2, 0.9);
+      if (Math.hypot(m.x - me.pos.x, m.z - me.pos.z) < 90) sfx.bleat([m.x, m.y + 1, m.z]);
       break;
     }
+    case 'deerTurned':
+      phase.skins = m.count;
+      spreadT = clockT;
+      if (!me.isSkin) showCenter('THE BITE HAS TAKEN HOLD', `${m.n > 1 ? m.n + ' bitten deer' : 'A bitten deer'} didn't wake up as ${m.n > 1 ? 'deer' : 'a deer'}. There are ${m.count} skinwalkers on the island.`, '#ff4a3a', 7);
+      addFeed(`<span style="color:#ff6a5a">The infection spreads. Skinwalkers on the island: ${m.count}</span>`);
+      sfx.scream(null, false);
+      break;
     case 'skinSlain': {
-      deerToCorpse(m.id, m.x, m.y, m.z, m.rot, 'dark');
+      deerToCorpse(m.id, m, { dark: true });
       smoke(new THREE.Vector3(m.x, m.y + 0.5, m.z), 0x0a0a0a, 30);
       sfx.scream([m.x, m.y, m.z], true);
       if (m.player) {
@@ -688,11 +1046,58 @@ function onMsg(m) {
         addFeed(`${pname(m.by, m.byId)} <span style="color:#ffcf5a">exposed and slew</span> <b>${esc(m.name)}</b>, a skinwalker`);
       } else {
         phase.misses = 0;
-        addFeed(`${pname(m.by, m.byId)} <span style="color:#ffcf5a">slew the ORIGINAL SKINWALKER</span>`);
+        addFeed(`${pname(m.by, m.byId)} <span style="color:#ffcf5a">slew ${m.left ? 'a' : 'the last'} SKINWALKER</span>`);
+        if (m.left) showCenter('A SKINWALKER IS DEAD', `${m.left} more ${m.left > 1 ? 'are' : 'is'} still hiding in the herd.`, '#ffcf5a', 6);
       }
       break;
     }
-    case 'newSkin': addFeed('<i style="color:#bbb">Something has crawled into another deer\'s skin…</i>'); break;
+    // ---- meat, bait and capture
+    case 'inv': Object.assign(inv, { meat: m.meat, dosed: m.dosed, rope: m.rope }); break;
+    case 'act':
+      act = m.k ? { k: m.k, t0: clockT, dur: m.dur } : null;
+      if (m.k) { if (m.k === 'butcher') sfx.chop([me.pos.x, me.pos.y + 0.5, me.pos.z]); if (m.k === 'tie') sfx.ropeCreak(null); break; }
+      using = false;
+      if (m.done === 'butcher') showCenter('', `Venison. ${inv.meat} raw piece${inv.meat === 1 ? '' : 's'}: hold [X] to poison it.`, '#ddd', 3);
+      if (m.done === 'poison') showCenter('', 'Poisoned. Put it on a bear trap before nightfall.', '#b6e05a', 3);
+      if (m.done === 'bait') showCenter('', 'The trap is baited. At night they will smell it.', '#ddd', 3);
+      if (m.done === 'rope') showCenter('', 'You have the rope. It only holds something that can\'t fight back.', '#ffcf7a', 4);
+      break;
+    case 'carcassCut': cutCarcass(m.id); break;
+    case 'carcassGone': removeCarcass(m.id); break;
+    case 'trapBait': { const t = traps.get(m.id); if (t) { setTrapBait(t, m.bait); sfx.chop([t.x, t.y, t.z]); } break; }
+    case 'rope':
+      setRope(m);
+      if (m.byId) addFeed(`${pname(m.by, m.byId)} took <span style="color:#ffcf7a">the rope</span>`);
+      break;
+    case 'skinDown':
+      sfx.thud([m.x, m.y, m.z]);
+      sfx.growl([m.x, m.y, m.z]);
+      addFeed('<span style="color:#b6e05a">The poison has brought a skinwalker down</span>');
+      if (!me.isSkin) showCenter('THE POISON TOOK IT', inv.rope ? 'You have the rope: get to it and tie it up before it wakes.' : 'Get the rope from a cabin and tie it up before it wakes.', '#b6e05a', 6);
+      break;
+    case 'skinWakes':
+      sfx.scream([m.x, m.y + 1, m.z], false);
+      addFeed('<span style="color:#ff6a5a">The skinwalker is on its feet again</span>');
+      if (!me.isSkin) showCenter('IT\'S AWAKE', 'The poison wore off.', '#ff4a3a', 4);
+      break;
+    case 'skinTied':
+      sfx.ropeCreak([m.x, m.y, m.z]);
+      addFeed(`${pname(m.by, m.byId)} <span style="color:#ffcf7a">tied up a skinwalker</span>`);
+      if (!me.isSkin) showCenter('IT\'S TIED UP', 'Somebody has to watch it until dawn. Look away and it tears loose.', '#ffcf7a', 6);
+      break;
+    case 'ropeTorn':
+      ropeAt.spoiled = true;
+      sfx.ropeSnap([m.x, m.y, m.z]);
+      sfx.scream([m.x, m.y + 1, m.z], true);
+      puff(new THREE.Vector3(m.x, m.y + 0.8, m.z), 0xc2a06a, 26, 5, 1.2, 1.4);
+      me.shake = Math.max(me.shake, 0.4);
+      addFeed('<span style="color:#ff6a5a">The skinwalker tore the rope and escaped</span>');
+      if (!me.isSkin) showCenter('NOBODY WAS WATCHING', 'It tore the rope apart. They won\'t fall for the bait again.', '#ff4a3a', 7);
+      break;
+    case 'captured':
+      addFeed(`<span style="color:#ffcf5a">${m.by ? esc(m.by) + '\'s' : 'The'} skinwalker is captured for good</span>`);
+      if (m.left && !me.isSkin) showCenter('CAPTURED', `The rope held until dawn. ${m.left} more out there.`, '#ffcf5a', 6);
+      break;
     case 'newTurned':
       if (!me.isSkin) showCenter('SOMEONE HAS TURNED', `One of the hunters is now a skinwalker. There are ${m.count} on the island.`, '#ff4a3a', 7);
       addFeed(`<span style="color:#ff6a5a">A hunter has turned. Skinwalkers on the island: ${m.count}</span>`);
@@ -700,22 +1105,28 @@ function onMsg(m) {
       break;
     case 'night': {
       phase.night = true; phase.left = m.left;
-      smoke(new THREE.Vector3(m.x, m.y + 0.5, m.z), 0x080808, 36);
-      sfx.scream([m.x, m.y, m.z], true);
+      for (const [, x, y, z] of m.spots) {
+        if (Math.hypot(x - camera.position.x, z - camera.position.z) < 250) smoke(new THREE.Vector3(x, y + 0.5, z), 0x080808, 24);
+        sfx.scream([x, y, z], true);
+      }
       me.shake = 0.6;
       if (me.isSkin) showCenter('THE HUNGER TAKES YOU', 'Hunt the hunters. Bullets only stagger you; traps hold you.', '#ff4a3a', 6);
-      else showCenter('NIGHT FALLS', m.reason === 'misses' ? 'Too many wrong kills. The skinwalker is hunting you.' : 'The skinwalker sheds its disguise. Shoot it to drive it away. Trap it to stun it.', '#ff4a3a', 6);
+      else showCenter('NIGHT FALLS', m.spots.length > 1 ? `${m.spots.length} skinwalkers shed their disguise. Shoot them to drive them off. Trap them to stun them.` : m.reason === 'misses' ? 'Too many wrong kills. The skinwalker is hunting you.' : 'The skinwalker sheds its disguise. Shoot it to drive it away. Trap it to stun it.', '#ff4a3a', 6);
       break;
     }
     case 'day':
       phase.night = false; phase.left = m.left; phase.misses = 0;
+      if (matchOver) break;
       if (me.isSkin) showCenter('DAWN', 'You look human again. [Q] to take a deer\'s shape.', '#ffe7a8', 5);
       else showCenter('DAWN', 'It hides among the deer again. Find it before nightfall.', '#ffe7a8', 5);
       break;
     case 'infected':
       me.infectedDays = m.days;
       if (m.fresh) showCenter('YOU\'VE BEEN WOUNDED', `The wound won't stop burning. Survive ${m.days} dawns and you'll become one of them.`, '#ff6a5a', 6);
-      else showCenter('', m.days === 1 ? 'The next dawn, you change.' : `The wound festers. ${m.days} dawns left.`, '#ff6a5a', 4);
+      else {
+        const say = () => { if (!matchOver) showCenter('', m.days === 1 ? 'The next dawn, you change.' : `The wound festers. ${m.days} dawns left.`, '#ff6a5a', 4); };
+        if (clockT - spreadT < 2) setTimeout(say, 5500); else say(); // don't talk over the news about the herd
+      }
       break;
     case 'cured':
       me.infectedDays = null;
@@ -747,7 +1158,10 @@ function onMsg(m) {
     case 'trapSnap': {
       const t = traps.get(m.id);
       if (t) { t.armed = false; t.model.setClosed(true); sfx.trapSnap([t.x, t.y, t.z]); puff(new THREE.Vector3(t.x, t.y + 0.3, t.z), 0x777777, 6, 2, 0.4); }
-      if (m.who === 'skin') { addFeed(`<b>${esc(m.by)}</b>'s trap <span style="color:#ffcf5a">caught a skinwalker!</span>`); if (!me.isSkin) showCenter('', 'A skinwalker is caught in a bear trap!', '#ffcf5a', 3); }
+      if (m.ate) {
+        addFeed(`A skinwalker <span style="color:#b6e05a">${m.ate === 2 ? 'ate the poisoned meat' : 'took the bait'}</span> in <b>${esc(m.by)}</b>'s trap`);
+        if (!me.isSkin) showCenter('', m.ate === 2 ? 'It swallowed the poison! Stay alive until it takes effect.' : 'A skinwalker took the bait and is caught in the trap!', '#b6e05a', 4);
+      } else if (m.who === 'skin') { addFeed(`<b>${esc(m.by)}</b>'s trap <span style="color:#ffcf5a">caught a skinwalker!</span>`); if (!me.isSkin) showCenter('', 'A skinwalker is caught in a bear trap!', '#ffcf5a', 3); }
       else addFeed(`${esc(m.victim)} stepped in <b>${esc(m.by)}</b>'s bear trap`);
       break;
     }
@@ -766,7 +1180,7 @@ function onMsg(m) {
       addFeed(`${esc(m.by)} <span style="color:#ff8a5a">drove a skinwalker back</span>`);
       break;
     case 'growl': {
-      const e = skins.get(0);
+      const e = skins.get(m.sid);
       if (e) sfx.growl([e.x, e.y + 2, e.z]);
       break;
     }
@@ -806,13 +1220,15 @@ function onMsg(m) {
     }
     case 'gameOver': {
       matchOver = true;
+      $('center').classList.remove('show');
       gameOverT = clockT + m.next;
       me.scoped = false;
       const go = $('gameOver');
       let big, small;
       if (m.win) {
         big = me.isSkin ? 'THE HUNTERS SURVIVED' : me.spectator ? 'THE HUNTERS SURVIVED' : 'YOU SURVIVED';
-        small = me.isSkin ? `${m.by} killed the original skinwalker. Your curse dies with it.` : `${m.by} killed the original skinwalker.`;
+        const deed = m.how === 'captured' ? `${m.by ? m.by + '\'s' : 'The'} rope held until dawn: the last skinwalker is captured.` : `${m.by} killed the last skinwalker.`;
+        small = me.isSkin ? `${deed} Your curse dies with it.` : deed;
       } else {
         big = me.isSkin ? 'THE ISLAND IS YOURS' : 'NO ONE SURVIVED';
         small = me.isSkin ? 'There is no one left to hunt you.' : 'The skinwalkers took every last hunter.';
@@ -831,8 +1247,10 @@ function onMsg(m) {
       Object.assign(me, { isSkin: false, infectedDays: null, lastLife: false, spectator: false });
       phase.night = m.phase === 'night'; phase.left = m.left; phase.misses = 0;
       applyBars(m.bars || []);
-      for (const c of corpses) scene.remove(c.model.group);
-      corpses.length = 0;
+      clearCorpses();
+      Object.assign(inv, { meat: 0, dosed: 0, rope: 0 });
+      ropeAt.spoiled = false;
+      if (m.rope) setRope(m.rope);
       spawnAt(m.spawn);
       showCenter('A NEW HUNT', 'One of the deer is not a deer. Find it before nightfall.', '#fff', 5);
       break;
@@ -890,7 +1308,7 @@ renderer.domElement.addEventListener('click', () => { if (joined && !locked && !
 $('pause').addEventListener('click', () => { sfx.init(); lockPointer(); });
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === renderer.domElement;
-  if (!locked) { for (const k in keys) keys[k] = false; me.scoped = false; }
+  if (!locked) { for (const k in keys) keys[k] = false; me.scoped = false; stopUse(); }
   $('pause').classList.toggle('hidden', locked || !joined || chatting);
 });
 document.addEventListener('mousemove', (e) => {
@@ -953,14 +1371,21 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyV' && canScope()) me.scoped = !me.scoped;
   if (e.code === 'KeyQ' && me.isSkin && me.alive && !phase.night) send({ t: 'shift' });
   if (e.code === 'KeyR') toggleLock();
+  if (e.code === 'KeyG') { const i = interaction(); if (i && i.k) startUse(i.k, i.id); }
+  if (e.code === 'KeyX' && me.alive && me.form === 'human') {
+    if (ropeAt.spoiled) showCenter('', 'No use. They won\'t touch the bait again.', '#ddd', 2);
+    else if (inv.meat) startUse('poison', 0);
+    else showCenter('', 'You have no raw meat. Butcher a deer first.', '#ddd', 2);
+  }
   if (e.code === 'KeyM') { sfx.musicOn = !sfx.musicOn; showCenter('', sfx.musicOn ? 'Music on' : 'Music off', '#ddd', 1.2); }
   if (e.code === 'Space' && me.spectator) nextSpecTarget();
 });
 addEventListener('keyup', (e) => {
   keys[e.code] = false;
+  if (e.code === 'KeyG' || e.code === 'KeyX') stopUse();
   if (e.code === 'Tab') $('scoreboard').classList.add('hidden');
 });
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; stopUse(); });
 addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = vmCam.aspect = innerWidth / innerHeight;
@@ -1042,6 +1467,16 @@ function placeTrap() {
 }
 
 // ------------------------------------------------------------------ movement
+// every other body close by: [x, z, rot, plan, lying still]
+function* bodiesNear() {
+  const near = (o) => Math.abs(o.x - me.pos.x) < 6 && Math.abs(o.z - me.pos.z) < 6, B = W.BODIES;
+  for (const r of remotes.values()) if ((r.flags & 1) && near(r)) yield [r.x, r.z, r.yaw + Math.PI, B.human];
+  for (const d of deers.values()) if (near(d)) yield [d.x, d.z, d.rot, !(d.kind & 1) ? B.deer : d.state === 0 ? B.buckGrazing : B.buck];
+  for (const e of skins.values()) if (near(e)) yield [e.x, e.z, e.rot, e.mode >= DOWN ? B.fallen : W.cramped(e.x, e.z) ? B.crawling : B.beast, e.mode >= DOWN];
+  for (const c of carcasses.values()) if (near(c)) yield [c.x, c.z, c.rot, c.cut ? B.remains : B.carcass, true];
+}
+const myPlan = () => (me.form === 'deer' ? W.BODIES.deer : me.form === 'beast' ? (W.cramped(me.pos.x, me.pos.z) ? W.BODIES.crawling : W.BODIES.beast) : W.BODIES.human);
+
 const FORM = {
   //        walk  run   crouch eye   crouchEye
   human: { walk: 4.8, run: 8.2, crouch: 2.3, eye: 1.65, crouchEye: 1.05 },
@@ -1078,11 +1513,24 @@ function updateMe(dt) {
   me.velY -= 20 * dt;
 
   let nx = me.pos.x + me.vel.x * dt, nz = me.pos.z + me.vel.z * dt;
-  [nx, nz] = W.collide(nx, nz, W.PLAYER_RADIUS, me.form === 'beast');
+  const plan = myPlan(), rot = me.yaw + Math.PI, o = { beast: me.form === 'beast' };
+  if (!rooted) for (const [x, z, r, p, still] of bodiesNear()) {
+    let push = W.bodyPush(nx, nz, rot, plan, x, z, r, p);
+    if (still) for (let i = 0; i < 4 && push; i++) { nx += push[0]; nz += push[1]; push = W.bodyPush(nx, nz, rot, plan, x, z, r, p); }
+    if (!push || still) continue;
+    // your own step never takes you further in. What walked into you shoves gently instead of teleporting you
+    const was = W.bodyPush(me.pos.x, me.pos.z, rot, plan, x, z, r, p), d1 = Math.hypot(...push), d0 = Math.min(d1, was ? Math.hypot(...was) : 0);
+    const k = d1 > 0 ? (d1 - d0 + d0 * Math.min(1, dt * 14)) / d1 : 0;
+    nx += push[0] * k; nz += push[1] * k;
+  }
+  [nx, nz] = W.collideBody(nx, nz, rot, plan, o);
   if (W.height(nx, nz) < -0.8) { nx = me.pos.x; nz = me.pos.z; me.vel.x = me.vel.z = 0; }
   me.pos.x = nx; me.pos.z = nz;
   me.pos.y += me.velY * dt;
-  const g = W.height(nx, nz);
+  const g = W.footing(nx, nz);
+  // and the ceiling: no jumping through a porch roof, and a monster ducks under what it can't clear
+  const roof = W.headroom(nx, nz) - 0.25, tall = me.eye;
+  if (me.pos.y + tall > g + roof && me.velY > 0) me.velY = 0;
   if (me.pos.y <= g) { me.pos.y = g; me.velY = 0; me.onGround = true; }
   else if (me.onGround && me.velY <= 0 && me.pos.y - g < 0.6) { me.pos.y = g; me.velY = 0; }
   else me.onGround = false;
@@ -1094,14 +1542,15 @@ function updateMe(dt) {
     me.stepT += dt * hs;
     if (me.stepT > 2.3) { me.stepT = 0; sfx.step(sprint); }
   }
-  me.eye += ((me.crouch ? F.crouchEye : F.eye) - me.eye) * Math.min(1, dt * 10);
+  const duck = me.form === 'beast' && W.cramped(nx, nz) ? F.crouchEye : Math.max(0.8, W.headroom(nx, nz, 0.4) - 0.25);
+  me.eye += (Math.min(duck, me.crouch ? F.crouchEye : F.eye) - me.eye) * Math.min(1, dt * 10);
 }
 
 function updateCamera(dt) {
   if (!joined) {
     // menu fly-by
     const a = clockT * 0.04;
-    camera.position.set(Math.cos(a) * 180, 70, Math.sin(a) * 180);
+    camera.position.set(Math.cos(a) * 330, 105, Math.sin(a) * 330);
     camera.lookAt(0, 15, 0);
     camera.fov = 60;
     camera.updateProjectionMatrix();
@@ -1114,7 +1563,10 @@ function updateCamera(dt) {
   if (me.alive) camera.position.set(me.pos.x, me.pos.y + me.eye + bob * (1 - me.ads), me.pos.z);
   else camera.position.set(me.pos.x, me.pos.y + 0.35, me.pos.z);
 
-  me.ads += ((me.scoped && canScope() ? 1 : 0) - me.ads) * Math.min(1, dt * 12);
+  // with something right in front of the barrel the rifle goes up, and there is no aiming
+  const tuckT = canScope() ? tuckAngle(me.pos.x, me.pos.z, me.yaw, me.pos.y + me.eye - 0.12) : 0;
+  me.tuck = (me.tuck ?? 0) + (tuckT - (me.tuck ?? 0)) * Math.min(1, dt * 10);
+  me.ads += ((me.scoped && canScope() && tuckT < 0.75 ? 1 : 0) - me.ads) * Math.min(1, dt * 12);
   let swayX = 0, swayY = 0;
   if (me.ads > 0.1) {
     // breathing sway, magnified by the zoom; Shift steadies it
@@ -1144,7 +1596,10 @@ function updateCamera(dt) {
     VM_POS.y * hip + ADS_POS.y * me.ads + bob * 0.4 * hip - cyc * 0.05 - run * 0.04,
     VM_POS.z * hip + ADS_POS.z * me.ads + me.recoil * 0.06,
   );
-  rifle.group.rotation.set(me.recoil * (0.25 - me.ads * 0.18) + cyc * 0.12 * hip, run * 0.5, cyc * 0.25 * hip);
+  const tk = me.tuck * hip;
+  rifle.group.position.y -= tk * 0.1;
+  rifle.group.position.z += tk * 0.12;
+  rifle.group.rotation.set(me.recoil * (0.25 - me.ads * 0.18) + cyc * 0.12 * hip + tk * 0.85, run * 0.5 * (1 - tk * 0.6), cyc * 0.25 * hip + tk * 0.15);
   rifle.bolt.position.z = 0.12 + cyc * 0.08;
   rifle.reticle.visible = me.ads > 0.6;
   if (me.form === 'beast') {
@@ -1178,7 +1633,7 @@ function spectateCamera(dt) {
   if (!r) {
     // nobody left to watch: drift over the island
     const a = clockT * 0.05;
-    camera.position.set(Math.cos(a) * 120, 60, Math.sin(a) * 120);
+    camera.position.set(Math.cos(a) * 200, 85, Math.sin(a) * 200);
     camera.lookAt(0, 10, 0);
     return;
   }
@@ -1198,6 +1653,28 @@ function spectateCamera(dt) {
 
 // ------------------------------------------------------------------ HUD + compass
 let hudT = 0;
+// the panel about a skinwalker that is down or tied: whichever is closest
+function updateCapture() {
+  let html = '', cls = '';
+  let best = null, bd = Infinity;
+  for (const e of skins.values()) {
+    if (e.mode !== DOWN && e.mode !== TIED) continue;
+    const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z) - (e.mode === TIED ? 1000 : 0);
+    if (d < bd) { bd = d; best = e; }
+  }
+  if (best && !me.isSkin && !matchOver) {
+    const m = Math.round(Math.hypot(best.x - me.pos.x, best.z - me.pos.z));
+    if (best.mode === DOWN) html = `<b>IT'S DOWN</b> · ${m} m<small>${inv.rope ? 'tie it up before it wakes' : 'it has to be tied up: find the rope in a cabin'}</small>`;
+    else {
+      const slack = best.strain > 12;
+      cls = slack ? 'warn' : '';
+      html = `<b>${slack ? 'NOBODY IS WATCHING IT' : 'KEEP YOUR EYES ON IT'}</b> · ${m} m<div class="strain"><div style="width:${100 - best.strain}%"></div></div><small>the rope has to hold until dawn</small>`;
+    }
+  }
+  const box = $('capture');
+  box.className = html ? cls : 'hidden';
+  box.innerHTML = html;
+}
 const CARD = [['N', 0], ['NE', -Math.PI / 4], ['E', -Math.PI / 2], ['SE', -3 * Math.PI / 4], ['S', Math.PI], ['SW', 3 * Math.PI / 4], ['W', Math.PI / 2], ['NW', Math.PI / 4]];
 function updateHud(dt) {
   damageA = Math.max(0, damageA - dt * 1.5);
@@ -1205,6 +1682,8 @@ function updateHud(dt) {
   $('fear').style.opacity = fearA * (0.75 + Math.sin(clockT * 7) * 0.25);
   $('beastVision').style.opacity = me.form === 'beast' && me.alive ? 1 : 0;
   $('scopeInfo').style.opacity = me.ads > 0.6 ? 1 : 0;
+  $('act').classList.toggle('hidden', !act);
+  if (act) { $('actFill').style.width = clamp((clockT - act.t0) / act.dur, 0, 1) * 100 + '%'; $('actText').textContent = ACT_LABEL[act.k] || ''; }
   hudT -= dt;
   if (hudT > 0) return;
   hudT = 0.1;
@@ -1242,7 +1721,10 @@ function updateHud(dt) {
       if (b.o.kind === 'door' && st.hp > 0 && b.d < 2.4 && me.form === 'human') prompt += `\n<span class="key">R</span>${st.locked ? 'unbar the door' : 'bar the door'}`;
     }
   }
+  const use = !act && interaction();
+  if (use) prompt += `${prompt ? '\n' : ''}${use.k ? '<span class="key">G</span>hold to ' : ''}${use.text}`;
   $('prompt').innerHTML = prompt;
+  updateCapture();
 
   // spectating
   $('spectate').classList.toggle('hidden', !(me.spectator && !me.alive));
@@ -1261,6 +1743,11 @@ function updateHud(dt) {
     $('trapState').textContent = `BEAR TRAPS ${mine}/3 set [E]`;
     $('flashState').textContent = `FLASHLIGHT ${me.flash ? 'ON' : 'OFF'} · ∞ battery [F]`;
     $('formState').textContent = me.isSkin ? (phase.night ? '' : '[Q] SHIFT INTO A DEER') : '';
+    const bag = [];
+    if (inv.meat) bag.push(`RAW MEAT ${inv.meat}${ropeAt.spoiled ? '' : ' [X] poison'}`);
+    if (inv.dosed) bag.push(`<span style="color:#b6e05a">POISONED MEAT ${inv.dosed}</span>`);
+    if (inv.rope) bag.push('<span style="color:#ffcf7a">ROPE</span>');
+    $('cargo').innerHTML = bag.join(' · ');
   } else if (me.form === 'deer') {
     $('rifleState').textContent = 'DEER FORM';
     $('rifleState').classList.remove('cycling');
@@ -1274,6 +1761,7 @@ function updateHud(dt) {
     $('flashState').textContent = 'you see in the dark';
     $('formState').textContent = '';
   }
+  if (me.form !== 'human') $('cargo').innerHTML = '';
   $('trappedMsg').classList.toggle('hidden', clockT >= me.trappedUntil || !me.alive);
   if (!me.alive && !me.spectator) $('deathTimer').textContent = `Respawning in ${Math.max(0, Math.ceil(me.respawnAt - clockT))}…`;
 
@@ -1305,10 +1793,12 @@ function updateHud(dt) {
   }
   for (const r of remotes.values()) {
     const dx = r.x - me.pos.x, dz = r.z - me.pos.z, d = Math.hypot(dx, dz);
-    if (d > 250 || !(r.flags & 1)) continue;
+    if (d > 500 || !(r.flags & 1)) continue;
     const info = roster.get(r.id);
     place(Math.atan2(-dx, -dz), `<span style="color:${info ? hex(info.color) : '#fff'}">▼</span>`, 'mate');
   }
+  for (const t of traps.values()) if (t.armed && t.bait) place(Math.atan2(-(t.x - me.pos.x), -(t.z - me.pos.z)), '◆', 'bait');
+  for (const e of skins.values()) if (e.mode === DOWN || e.mode === TIED) place(Math.atan2(-(e.x - me.pos.x), -(e.z - me.pos.z)), `☠ ${Math.round(Math.hypot(e.x - me.pos.x, e.z - me.pos.z))}m`, 'prey');
   $('compassStrip').innerHTML = items.join('');
 }
 
@@ -1373,7 +1863,11 @@ function step(dt) {
   }
 
   // live scope picture (only while aiming, to keep the frame rate up)
-  if (joined && me.ads > 0.4 && rifle.group.visible) {
+  const aiming = joined && me.ads > 0.4 && rifle.group.visible;
+  rifle.eyepiece.material = aiming ? lensLive : lensGlass;
+  lensLive.color.setScalar(THREE.MathUtils.smoothstep(me.ads, 0.4, 0.8));
+  lensGlass.color.setScalar(1 - nightF * 0.8);
+  if (aiming) {
     const auto = renderer.shadowMap.autoUpdate;
     renderer.shadowMap.autoUpdate = false;
     renderer.setRenderTarget(scopeRT);
@@ -1393,4 +1887,4 @@ function step(dt) {
 frame();
 
 // handy for debugging from the browser console
-window.__swi = { me, camera, shoot, placeTrap, phase, deers, remotes, traps, skins, scene, send, bars, setBar, sfx, step, animateSkin, get nightF() { return nightF; }, set nightF(v) { nightF = v; }, get musicI() { return musicI; } };
+window.__swi = { inv, ropeAt, carcasses, interaction, onMsg, me, camera, shoot, placeTrap, phase, deers, remotes, traps, skins, scene, send, bars, setBar, sfx, step, animateSkin, get nightF() { return nightF; }, set nightF(v) { nightF = v; }, get musicI() { return musicI; } };

@@ -14,7 +14,7 @@ const CFG = {
   DAY_SECONDS: Number(process.env.DAY_SECONDS) || 300,     // natural day length
   NIGHT_SECONDS: Number(process.env.NIGHT_SECONDS) || 120, // how long a night lasts
   MISSES_FOR_NIGHT: 4,       // wrong deer killed during the day before night is forced
-  DEER_COUNT: 40,            // a big herd: harder to tell which one is wrong
+  DEER_COUNT: 80,            // a big herd: harder to tell which one is wrong
   DEER_RESPAWN: 35,
   PLAYER_RESPAWN: 5,
   MAX_TRAPS: 3,              // active traps per player
@@ -24,6 +24,7 @@ const CFG = {
   TRAP_PLAYER_DMG: 25,
   TRAP_PLAYER_ROOT: 3,
   SKIN_SPEED: 7.4,
+  SKIN_REACH: 3.1,           // how close it has to get to claw at someone (its head alone is 2 m ahead of its feet)
   SKIN_FLEE_SPEED: 13,
   SKIN_DMG: 34,
   SKIN_ATTACK_CD: 1.3,
@@ -33,19 +34,20 @@ const CFG = {
   SKIN_TRANSFORM: 5,         // seconds the skinwalker spends transforming at nightfall
   SKIN_TELEPORT_CD: 20,
   SPAWN_PROTECT: 8,          // the skinwalker ignores freshly respawned hunters this long
-  // --- the skinwalker feeding on deer during the day
-  HUNT_FIRST: 35,            // seconds after becoming the skinwalker before it first goes hunting
-  HUNT_GAP_MIN: 40,          // pause between meals
-  HUNT_GAP_MAX: 80,
+  // --- the skinwalker feeding on deer during the day: it bites and drinks, the deer lives,
+  // and after one night a bitten deer is a skinwalker too
+  HUNT_FIRST: Number(process.env.HUNT_FIRST) || 35, // seconds after becoming the skinwalker before it first goes hunting
+  BITES_PER_DAY: 1,          // deer each skinwalker infects per day
+  MAX_WALKERS: 5,            // the infection stops spreading at this many (bitten deer included)
   STALK_SPEED: 5.5,
-  EAT_TIME: 7,
+  BITE_TIME: 6,              // how long it stays latched on, if nobody looks
   LOOK_ANGLE: 0.95,          // radians from a hunter's view centre that count as "being watched"
   LOOK_RANGE: 170,
   // --- infection: survive a skinwalker wound for this many dawns and you turn
   INFECTION_DAYS: Number(process.env.INFECTION_DAYS) || 3,
   BEAST_DMG: 34,
   BEAST_CLAW_CD: 1.0,
-  BEAST_CLAW_RANGE: 2.8,
+  BEAST_CLAW_RANGE: 3.1,
   BEAST_STAGGER: 1.6,        // a bullet staggers a skinwalker player this long
   SHIFT_CD: 3,
   PROXY: 1000,               // entity id offset for players shown as deer / skinwalkers
@@ -59,6 +61,20 @@ const CFG = {
   BEAST_BASH_DMG: 12,        // a skinwalker *player* clawing at a barrier
   CLIMB_DOOR: 0.6,
   CLIMB_WINDOW: 1.3,
+  // --- meat, bait and capture
+  MEAT_PER_DEER: 2,
+  MAX_MEAT: 4,               // pieces a hunter can carry, raw and poisoned together
+  CARCASS_TIME: 150,         // an untouched carcass rots away after this long
+  REMAINS_TIME: 45,
+  LURE_RANGE: 150,           // how far a skinwalker smells baited traps at night
+  LURE_IGNORE: 9,            // …unless a hunter is this close
+  POISON_DELAY: Number(process.env.POISON_DELAY) || 20, // seconds between eating and collapsing
+  DOWN_TIME: 45,             // how long it lies there before the poison wears off
+  ROPE_HOLD: 2.5,            // seconds nobody has to be watching before it tears the rope
+  GUARD_RANGE: 40,
+  GUARD_ANGLE: 0.6,          // radians from the centre of a hunter's view that count as "keeping an eye on it"
+  ROPE_RETURN: 10,           // a lost rope is back on a hook after this long
+  ACTIONS: { butcher: 2.5, poison: 1.5, bait: 1, rope: 0.6, tie: 3 }, // seconds to hold the key
   // --- the match
   MATCH_RESET: Number(process.env.MATCH_RESET) || 15, // seconds between the end of a match and the next one
   DEBUG: !!process.env.SWI_DEBUG, // test hook: tells clients which deer is the skinwalker
@@ -83,15 +99,31 @@ let nextId = 1;
 const deer = [];
 const traps = new Map();
 let nextTrapId = 1;
+const carcasses = new Map(); // deer shot by hunters, waiting to be butchered
+let nextCarcassId = 1;
 
 const cycle = { phase: 'day', endsAt: now() + CFG.DAY_SECONDS, misses: 0, round: 1, dayCount: 1 };
 const match = { over: false, resetAt: 0, n: 1 };
-const skin = {
-  deerId: -1, mode: 'disguised', x: 0, y: 0, z: 0, rot: 0,
-  stunUntil: 0, fleeUntil: 0, fleeFrom: null, attackCd: 0,
-  pendingPickAt: 0, lastPos: null, teleportAt: 0, stuckT: 0, sidestepUntil: 0, sideDir: 1, growlAt: 0,
-  bash: null, bashAt: 0, climb: null,
-};
+// The island's own skinwalkers, keyed by the deer they hide in. The match starts with one; every
+// bitten deer that lives through a night adds another.
+const walkers = new Map();
+const captives = [];              // tied up, watched until dawn, out of the game
+let nextCaptiveId = 500;
+// one rope, hanging in one of the cabins. spoiled: a skinwalker tore loose, they won't fall for it again
+const rope = { cabin: Math.floor(Math.random() * W.CABINS.length), holder: 0, backAt: 0, spoiled: false };
+
+function makeWalker(d, original) {
+  d.isSkin = true;
+  d.bitten = false;
+  d.bitesLeft = CFG.BITES_PER_DAY;
+  d.nextHuntAt = now() + CFG.HUNT_FIRST + rnd() * 20;
+  walkers.set(d.id, {
+    sid: d.id, original, mode: 'disguised', x: d.x, y: d.y, z: d.z, rot: d.rot,
+    stunUntil: 0, fleeUntil: 0, fleeFrom: null, attackCd: 0, teleportAt: 0, stuckT: 0, sidestepUntil: 0, sideDir: 1, growlAt: 0,
+    bash: null, bashAt: 0, climb: null,
+    atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
+  });
+}
 
 // ------------------------------------------------------------------ net helpers
 function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
@@ -107,39 +139,41 @@ function roster() {
 }
 function sendRoster() { broadcast({ t: 'roster', list: roster() }); }
 function phaseInfo() {
-  const info = { phase: cycle.phase, left: Math.max(0, cycle.endsAt - now()), misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, round: cycle.round };
-  if (CFG.DEBUG) info.dbgSkin = skin.deerId;
+  const info = { phase: cycle.phase, left: Math.max(0, cycle.endsAt - now()), misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, round: cycle.round, spoiled: rope.spoiled };
+  if (CFG.DEBUG) info.dbgSkins = [...walkers.keys()];
   return info;
 }
 
 // ------------------------------------------------------------------ deer
+// somewhere on the island with room for a whole animal
+function landPoint() {
+  for (let k = 0; ; k++) {
+    const p = W.randomLandPoint(rnd, 2.5, 34);
+    const [x, z, rot] = W.collideBody(p.x, p.z, rnd() * Math.PI * 2, W.BODIES.buck, { turn: true, passes: 6 });
+    if (k < 20 && W.height(x, z) < 1.5) continue;
+    return { x, y: W.footing(x, z), z, rot };
+  }
+}
 function makeDeer(id) {
-  const p = W.randomLandPoint(rnd, 2.5, 34);
+  const p = landPoint();
   return {
-    id, x: p.x, y: p.y, z: p.z, rot: rnd() * Math.PI * 2, alive: true, hidden: false, isSkin: false,
+    id, x: p.x, y: p.y, z: p.z, rot: p.rot, alive: true, hidden: false, isSkin: false,
     state: 'graze', timer: 2 + rnd() * 5, tx: p.x, tz: p.z, speed: 0, fleeX: 0, fleeZ: 0,
-    buck: rnd() < 0.45, respawnAt: 0, stareAt: 0, preyId: 0, nextHuntAt: now() + CFG.HUNT_FIRST,
+    buck: rnd() < 0.45, respawnAt: 0, stareAt: 0, preyId: 0, nextHuntAt: 0, bitesLeft: 0,
+    bitten: false, bittenDay: 0, heldBy: 0,
   };
 }
 for (let i = 0; i < CFG.DEER_COUNT; i++) deer.push(makeDeer(i + 1));
 
 function deerById(id) { return deer.find((d) => d.id === id); }
 
-function pickSkin(announce) {
-  const cands = deer.filter((d) => d.alive && !d.hidden);
-  if (!cands.length) { skin.deerId = -1; skin.pendingPickAt = now() + 5; return; }
-  for (const d of deer) d.isSkin = false;
-  const d = cands[Math.floor(rnd() * cands.length)];
-  d.isSkin = true;
-  d.nextHuntAt = now() + CFG.HUNT_FIRST + rnd() * 20;
-  skin.deerId = d.id;
-  skin.mode = 'disguised';
-  skin.pendingPickAt = 0;
-  if (announce) broadcast({ t: 'newSkin' });
+function pickSkin() {
+  walkers.clear();
+  makeWalker(deer[Math.floor(rnd() * deer.length)], true);
 }
-pickSkin(false);
+pickSkin();
 
-const STATE_CODE = { graze: 0, walk: 1, flee: 2, stare: 3, idle: 4, stalk: 1, eat: 5 };
+const STATE_CODE = { graze: 0, walk: 1, flee: 2, stare: 3, idle: 4, stalk: 1, eat: 5, held: 6 };
 
 function setFlee(d, fromX, fromZ, time = 5) {
   d.state = 'flee'; d.timer = time + rnd() * 2; d.fleeX = fromX; d.fleeZ = fromZ;
@@ -166,36 +200,50 @@ function nearestPlayer(x, z, maxD = 1e9, filter = isHumanShaped) {
   return [best, bd];
 }
 
-// Is any hunter looking at this spot right now (in view cone, in range, terrain not in the way)?
+// Can this player see the spot: in their view cone, in range, no hill or cabin wall in the way?
+function sees(p, x, y, z, angle, range) {
+  const ex = p.x, ey = p.y + 1.6, ez = p.z;
+  const dx = x - ex, dy = y - ey, dz = z - ez;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist > range) return false;
+  const cp = Math.cos(p.pitch);
+  const fx = -Math.sin(p.yaw) * cp, fy = Math.sin(p.pitch), fz = -Math.cos(p.yaw) * cp;
+  const dot = (fx * dx + fy * dy + fz * dz) / (dist || 1);
+  if (Math.acos(Math.max(-1, Math.min(1, dot))) > angle) return false;
+  return !W.sightBlocked(ex, ey, ez, x, y, z);
+}
+
+// Is any hunter looking at this spot right now?
 function observed(x, y, z) {
   for (const p of players.values()) {
     if (!p.joined || !p.alive || p.form === 'beast') continue;
-    const ex = p.x, ey = p.y + 1.6, ez = p.z;
-    const dx = x - ex, dy = y + 1.1 - ey, dz = z - ez;
-    const dist = Math.hypot(dx, dy, dz);
-    if (dist > CFG.LOOK_RANGE) continue;
-    if (dist < 4) return true; // right next to it: it can feel you there
-    const cp = Math.cos(p.pitch);
-    const fx = -Math.sin(p.yaw) * cp, fy = Math.sin(p.pitch), fz = -Math.cos(p.yaw) * cp;
-    const dot = (fx * dx + fy * dy + fz * dz) / dist;
-    if (Math.acos(Math.max(-1, Math.min(1, dot))) > CFG.LOOK_ANGLE) continue;
-    let blocked = false;
-    for (let i = 1; i < 10; i++) {
-      const k = i / 10;
-      if (W.height(ex + dx * k, ez + dz * k) > ey + dy * k + 0.2) { blocked = true; break; }
-    }
-    if (!blocked) return true;
+    if (Math.hypot(x - p.x, z - p.z) < 4) return true; // right next to it: it can feel you there
+    if (sees(p, x, y + 1.1, z, CFG.LOOK_ANGLE, CFG.LOOK_RANGE)) return true;
   }
   return false;
 }
 
-function eatDeer(d, prey, t) {
-  prey.alive = false;
-  prey.respawnAt = t + CFG.DEER_RESPAWN;
+// It sinks its teeth in and drinks. The deer lives, with a wound that won't stop dripping.
+function biteDeer(d, prey, t) {
+  prey.bitten = true;
+  prey.bittenDay = cycle.dayCount;
+  prey.state = 'held';
+  prey.heldBy = d.id;
+  prey.timer = CFG.BITE_TIME + 1;
+  d.bitesLeft--;
   d.state = 'eat';
-  d.timer = CFG.EAT_TIME;
-  d.rot = angleTo(d.x, d.z, prey.x, prey.z);
-  broadcast({ t: 'deerEaten', id: prey.id, x: r2(prey.x), y: r2(prey.y), z: r2(prey.z), rot: r2(prey.rot) });
+  d.timer = CFG.BITE_TIME;
+  // latch on to the side of the neck
+  const a = angleTo(prey.x, prey.z, d.x, d.z);
+  const side = Math.sin(a - prey.rot) < 0 ? -1 : 1;
+  const nx = prey.x + Math.sin(prey.rot) * 0.5, nz = prey.z + Math.cos(prey.rot) * 0.5;
+  const bx = nx + Math.sin(prey.rot + side * 1.2) * 1.35, bz = nz + Math.cos(prey.rot + side * 1.2) * 1.35;
+  [d.x, d.z, d.rot] = W.collideBody(bx, bz, angleTo(bx, bz, nx, nz), W.BODIES.deer);
+  broadcast({ t: 'deerBitten', id: prey.id, x: r2(nx), y: r2(prey.y), z: r2(nz) });
+}
+// skinwalkers there are, plus the ones already on their way
+function infectionSize() {
+  return walkers.size + deer.reduce((n, d) => n + (d.alive && d.bitten ? 1 : 0), 0);
 }
 
 function updateDeer(d, dt, t) {
@@ -206,14 +254,20 @@ function updateDeer(d, dt, t) {
       for (let k = 0; k < 10; k++) {
         const [, pd] = nearestPlayer(nd.x, nd.z);
         if (pd > 60) break;
-        const p = W.randomLandPoint(rnd, 2.5, 34); nd.x = p.x; nd.z = p.z; nd.y = p.y;
+        Object.assign(nd, landPoint());
       }
       Object.assign(d, nd);
-      if (skin.deerId === -1 && skin.pendingPickAt && t > skin.pendingPickAt) pickSkin(true);
     }
     return;
   }
   if (d.hidden) return;
+  if (d.state === 'held') {
+    // pinned by the neck until the thing lets go
+    const biter = deerById(d.heldBy);
+    d.timer -= dt;
+    if (d.timer > 0 && biter && biter.alive && !biter.hidden && biter.state === 'eat') return;
+    if (biter) setFlee(d, biter.x, biter.z, 4); else setFlee(d, d.x + 1, d.z, 4);
+  }
 
   const [np, nd] = nearestPlayer(d.x, d.z, 80);
   const busy = d.state === 'stalk' || d.state === 'eat';
@@ -230,10 +284,10 @@ function updateDeer(d, dt, t) {
       d.state = 'stare'; d.timer = 3 + rnd() * 5; d.stareAt = np.id;
     }
     // when it gets hungry — and nobody is watching — it goes after a real deer
-    if (cycle.phase === 'day' && !busy && d.state !== 'flee' && t > d.nextHuntAt) {
-      let prey = null, pd = 90;
+    if (cycle.phase === 'day' && d.bitesLeft > 0 && !busy && d.state !== 'flee' && t > d.nextHuntAt && infectionSize() < CFG.MAX_WALKERS) {
+      let prey = null, pd = 120;
       for (const o of deer) {
-        if (o === d || !o.alive || o.hidden || o.isSkin) continue;
+        if (o === d || !o.alive || o.hidden || o.isSkin || o.bitten) continue;
         const dd = Math.hypot(o.x - d.x, o.z - d.z);
         if (dd < pd) { pd = dd; prey = o; }
       }
@@ -270,7 +324,7 @@ function updateDeer(d, dt, t) {
       break;
     case 'stalk': {
       const prey = deerById(d.preyId);
-      if (!prey || !prey.alive || prey.hidden || d.timer <= 0) {
+      if (!prey || !prey.alive || prey.hidden || prey.bitten || d.timer <= 0) {
         d.state = 'walk'; d.timer = 5; d.nextHuntAt = t + 15 + rnd() * 15; break;
       }
       if (observed(d.x, d.y, d.z)) {
@@ -281,14 +335,14 @@ function updateDeer(d, dt, t) {
       }
       want = angleTo(d.x, d.z, prey.x, prey.z);
       speed = CFG.STALK_SPEED;
-      if (Math.hypot(prey.x - d.x, prey.z - d.z) < 1.8) { eatDeer(d, prey, t); speed = 0; want = d.rot; }
+      if (Math.hypot(prey.x - d.x, prey.z - d.z) < 2.5) { biteDeer(d, prey, t); speed = 0; want = d.rot; }
       break;
     }
     case 'eat':
       if (observed(d.x, d.y, d.z) || d.timer <= 0) {
         d.state = 'walk'; d.timer = 6;
         d.tx = d.x + (rnd() - 0.5) * 40; d.tz = d.z + (rnd() - 0.5) * 40;
-        d.nextHuntAt = t + CFG.HUNT_GAP_MIN + rnd() * (CFG.HUNT_GAP_MAX - CFG.HUNT_GAP_MIN);
+        d.nextHuntAt = t + CFG.HUNT_FIRST + rnd() * 30;
       }
       break;
     case 'stare': {
@@ -298,14 +352,56 @@ function updateDeer(d, dt, t) {
       break;
     }
   }
+  // pushing against something without getting anywhere: go around it for a moment
+  if (t < (d.detourUntil || 0)) want += d.detourSide * 1.5;
   d.rot = turnToward(d.rot, want, (speed > 5 ? 5 : 2.5) * dt);
-  if (speed > 0) moveCreature(d, speed, dt, 0.45, 1.3);
-  d.y = W.height(d.x, d.z);
+  if (speed > 0) moveCreature(d, speed, dt, 1.3);
+  else [d.x, d.z, d.rot] = W.collideBody(d.x, d.z, d.rot, deerPlan(d), { turn: true, passes: 1 }); // lowering its head takes room too
+  d.y = W.footing(d.x, d.z);
+}
+const beastPlan = (b) => (W.cramped(b.x, b.z) ? W.BODIES.crawling : W.BODIES.beast);
+const deerPlan = (d) => !d.buck && !d.isSkin ? W.BODIES.deer : d.state === 'graze' ? W.BODIES.buckGrazing : W.BODIES.buck;
+
+// Nobody stands inside anybody else: animals, skinwalkers, hunters and whatever is lying around.
+// Hunters move themselves (their own game keeps them out of the rest), so here they only push.
+function keepApart() {
+  const list = [];
+  for (const d of deer) {
+    if (d.alive && !d.hidden) list.push({ e: d, rot: d.rot, plan: deerPlan(d), free: d.state === 'eat' || d.state === 'held' ? 0 : 1 });
+  }
+  if (cycle.phase === 'night') for (const w of walkers.values()) {
+    const flat = w.downUntil || w.tied;
+    if (w.climb) continue;
+    list.push({ e: w, rot: w.rot, plan: flat ? W.BODIES.fallen : beastPlan(w), free: flat || w.bash || w.mode === 'stunned' ? 0 : 2, beast: true });
+  }
+  const movers = list.length;
+  for (const c of captives) list.push({ e: c, rot: c.rot, plan: W.BODIES.fallen, free: 0 });
+  for (const c of carcasses.values()) list.push({ e: c, rot: c.rot, plan: c.cut ? W.BODIES.remains : W.BODIES.carcass, free: 0 });
+  for (const p of players.values()) {
+    if (!p.joined || !p.alive || p.spectator) continue;
+    list.push({ e: p, rot: p.yaw + Math.PI, plan: p.form === 'beast' ? beastPlan(p) : p.form === 'deer' ? W.BODIES.deer : W.BODIES.human, free: 0 });
+  }
+  for (let i = 0; i < movers; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i], b = list[j];
+    if (!a.free && !b.free) continue;
+    const dx = a.e.x - b.e.x, dz = a.e.z - b.e.z;
+    if (dx * dx + dz * dz > 25) continue;
+    const push = W.bodyPush(a.e.x, a.e.z, a.rot, a.plan, b.e.x, b.e.z, b.rot, b.plan);
+    if (!push) continue;
+    // a deer gives way to a skinwalker; equals share
+    const ka = !b.free ? 1 : !a.free ? 0 : a.free < b.free ? 1 : a.free > b.free ? 0 : 0.5;
+    for (const [o, k] of [[a, ka], [b, ka - 1]]) {
+      if (!k) continue;
+      const [x, z] = W.collideBody(o.e.x + push[0] * k, o.e.z + push[1] * k, o.rot, o.plan, { beast: o.beast, passes: 1 });
+      if (W.height(x, z) < 0.3) continue;
+      o.e.x = x; o.e.z = z; o.e.y = W.footing(x, z);
+    }
+  }
 }
 
 // Moves a creature along its rot, sliding off obstacles and refusing to walk into the sea.
-function moveCreature(c, speed, dt, radius, minH) {
-  const steps = 2;
+function moveCreature(c, speed, dt, minH) {
+  const steps = 2, x0 = c.x, z0 = c.z;
   for (let i = 0; i < steps; i++) {
     const nx = c.x + Math.sin(c.rot) * speed * dt / steps;
     const nz = c.z + Math.cos(c.rot) * speed * dt / steps;
@@ -314,11 +410,21 @@ function moveCreature(c, speed, dt, radius, minH) {
       if (c.state === 'walk') { c.tx = c.x - (nx - c.x) * 30; c.tz = c.z - (nz - c.z) * 30; }
       return;
     }
-    const [cx, cz] = W.collide(nx, nz, radius);
-    c.x = cx; c.z = cz;
+    [c.x, c.z, c.rot] = W.collideBody(nx, nz, c.rot, deerPlan(c), { turn: true, passes: 1 });
+  }
+  c.stuck = Math.max(0, (c.stuck || 0) + (Math.hypot(c.x - x0, c.z - z0) < speed * dt * 0.4 ? dt : -dt));
+  if (c.stuck > 0.35) {
+    const t = now();
+    // the other side if the last try led nowhere either, and for longer every time
+    const again = t - (c.detourUntil || 0) < 3;
+    c.detourSide = again ? -c.detourSide : rnd() < 0.5 ? -1 : 1;
+    c.detourFor = again ? Math.min(4, c.detourFor * 1.6) : 0.8;
+    c.detourUntil = t + c.detourFor;
+    c.stuck = 0;
   }
 }
 
+// A bitten deer is still just a deer until dawn: shooting it is a wrong kill like any other.
 function killDeer(d, p) {
   d.alive = false;
   d.respawnAt = now() + CFG.DEER_RESPAWN;
@@ -328,29 +434,34 @@ function killDeer(d, p) {
     cycle.misses++;
     if (cycle.misses >= CFG.MISSES_FOR_NIGHT) forced = true;
   }
-  broadcast({ t: 'deerDown', id: d.id, by: p.name, byId: p.id, misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, x: r2(d.x), y: r2(d.y), z: r2(d.z), rot: r2(d.rot) });
+  const [x, z, rot] = W.settle(d.x, d.z, d.rot, W.BODIES.carcass); // it needs room to lie down
+  const c = { id: nextCarcassId++, deer: d.id, x, y: W.height(x, z), z, rot, buck: d.buck, bitten: d.bitten, cut: false, until: now() + CFG.CARCASS_TIME };
+  carcasses.set(c.id, c);
+  broadcast({ t: 'deerDown', id: d.id, by: p.name, byId: p.id, misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, c: carcassView(c) });
   sendRoster();
   if (forced) startNight('misses');
 }
+const carcassView = (c) => ({ id: c.id, x: r2(c.x), y: r2(c.y), z: r2(c.z), rot: r2(c.rot), buck: c.buck ? 1 : 0, bitten: c.bitten ? 1 : 0, cut: c.cut ? 1 : 0 });
 
-// The original skinwalker is dead: the hunters win the match.
+// A skinwalker shot in its disguise is dead for good. When the last one falls the curse goes with
+// it (bitten deer heal, turned hunters are freed) and the hunters win the match.
 function skinSlain(d, p) {
   d.alive = false; d.isSkin = false;
   d.respawnAt = now() + CFG.DEER_RESPAWN;
   p.skinKills++;
   cycle.misses = 0;
-  skin.deerId = -1;
-  skin.pendingPickAt = 0;
-  broadcast({ t: 'skinSlain', id: d.id, by: p.name, byId: p.id, x: r2(d.x), y: r2(d.y), z: r2(d.z), rot: r2(d.rot), round: cycle.round, final: true });
+  walkers.delete(d.id);
+  const left = walkers.size;
+  broadcast({ t: 'skinSlain', id: d.id, buck: d.buck ? 1 : 0, by: p.name, byId: p.id, x: r2(d.x), y: r2(d.y), z: r2(d.z), rot: r2(d.rot), round: cycle.round, final: !left, left });
   sendRoster();
-  endMatch(true, p);
+  if (!left) endMatch(true, p, 'slain');
 }
 
-function endMatch(huntersWin, hero) {
+function endMatch(huntersWin, hero, how) {
   if (match.over) return;
   match.over = true;
   match.resetAt = now() + CFG.MATCH_RESET;
-  broadcast({ t: 'gameOver', win: huntersWin, by: hero ? hero.name : '', next: CFG.MATCH_RESET });
+  broadcast({ t: 'gameOver', win: huntersWin, by: hero ? hero.name : '', how, next: CFG.MATCH_RESET });
 }
 
 function resetMatch() {
@@ -358,11 +469,13 @@ function resetMatch() {
   match.n++;
   for (const tr of traps.values()) broadcast({ t: 'trapRemove', id: tr.id });
   traps.clear();
+  carcasses.clear();
+  captives.length = 0;
   deer.length = 0;
   for (let i = 0; i < CFG.DEER_COUNT; i++) deer.push(makeDeer(i + 1));
   Object.assign(cycle, { phase: 'day', endsAt: now() + CFG.DAY_SECONDS, misses: 0, round: 1, dayCount: 1 });
-  Object.assign(skin, { mode: 'disguised', bash: null, climb: null, stunUntil: 0, fleeUntil: 0 });
-  pickSkin(false);
+  pickSkin();
+  hangRope(true);
   W.resetBarriers();
   for (const p of players.values()) {
     if (!p.joined) continue;
@@ -370,9 +483,9 @@ function resetMatch() {
     Object.assign(p, {
       x: s.x, y: s.y, z: s.z, hp: 100, alive: true, trappedUntil: 0, protectUntil: now() + CFG.SPAWN_PROTECT,
       form: 'human', stunUntil: 0, infected: false, isSkin: false, lastLife: false, spectator: false,
-      kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastHurt: 0,
+      kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastHurt: 0, meat: 0, dosed: 0, rope: false, act: null,
     });
-    send(p.ws, { t: 'newMatch', spawn: s, bars: barView(), ...phaseInfo() });
+    send(p.ws, { t: 'newMatch', spawn: s, bars: barView(), rope: ropeView(), ...phaseInfo() });
   }
   sendRoster();
 }
@@ -397,7 +510,7 @@ function playerSkinSlain(v, p) {
 }
 
 function skinCount() {
-  let n = skin.deerId !== -1 || (cycle.phase === 'night' && skin.mode !== 'disguised') ? 1 : 0;
+  let n = walkers.size;
   for (const p of players.values()) if (p.joined && p.isSkin) n++;
   return n;
 }
@@ -421,24 +534,29 @@ function turnPlayer(p) {
 // ------------------------------------------------------------------ day / night
 function startNight(reason) {
   if (cycle.phase === 'night') return;
-  if (skin.deerId === -1) pickSkin(false);
-  const d = deerById(skin.deerId);
   cycle.phase = 'night';
   cycle.endsAt = now() + CFG.NIGHT_SECONDS;
-  if (d && d.alive) {
+  const spots = [];
+  for (const w of walkers.values()) {
+    const d = deerById(w.sid);
     d.hidden = true;
-    // a few seconds of grotesque transformation before it moves — a head start for the hunters
-    Object.assign(skin, { x: d.x, y: d.y, z: d.z, rot: d.rot, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1, stuckT: 0 });
-  } else {
-    const p = W.randomLandPoint(rnd);
-    Object.assign(skin, { x: p.x, y: p.y, z: p.z, rot: 0, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1 });
+    [d.x, d.z] = W.collideBody(d.x, d.z, d.rot, W.BODIES.beast, { passes: 6 }); // it is about to get a lot bigger
+    // a few seconds of grotesque transformation before it moves: a head start for the hunters
+    Object.assign(w, {
+      x: d.x, y: d.y, z: d.z, rot: d.rot, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1, stuckT: 0,
+      bash: null, climb: null, atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
+    });
+    spots.push([w.sid, r2(w.x), r2(w.y), r2(w.z)]);
   }
-  broadcast({ t: 'night', reason, x: r2(skin.x), y: r2(skin.y), z: r2(skin.z), deerId: d ? d.id : -1, ...phaseInfo() });
+  // whatever a skinwalker was still holding on to gets away
+  for (const d of deer) if (d.alive && d.state === 'held') { d.state = 'walk'; d.timer = 3; }
+  broadcast({ t: 'night', reason, spots, ...phaseInfo() });
   // infected hunters who already turned become beasts too
   for (const p of players.values()) {
     if (!p.joined || !p.isSkin) continue;
     p.stunUntil = now() + CFG.SKIN_TRANSFORM;
     p.hp = 100;
+    dropCargo(p); // claws can't hold on to a rope
     setForm(p, 'beast');
     send(p.ws, { t: 'stunned', dur: CFG.SKIN_TRANSFORM });
   }
@@ -448,15 +566,35 @@ function startDay() {
   cycle.phase = 'day';
   cycle.endsAt = now() + CFG.DAY_SECONDS;
   cycle.misses = 0;
-  const d = deerById(skin.deerId);
-  if (d) {
-    let x = skin.x, z = skin.z;
-    if (W.height(x, z) < 2 || W.isInsideCabin(x, z)) { const p = W.randomLandPoint(rnd, 2.5, 34); x = p.x; z = p.z; }
-    Object.assign(d, { x, z, y: W.height(x, z), hidden: false, alive: true, state: 'walk', timer: 4, tx: x + 20, tz: z });
-  }
-  skin.mode = 'disguised';
-  skin.bash = null; skin.climb = null;
   cycle.dayCount++;
+  let hero = null;
+  for (const w of [...walkers.values()]) {
+    const d = deerById(w.sid);
+    if (w.tied) {
+      // held until daybreak: this one is never getting up again
+      walkers.delete(w.sid);
+      captives.push({ sid: nextCaptiveId++, x: w.x, y: w.y, z: w.z, rot: w.rot, original: w.original });
+      Object.assign(d, { alive: false, hidden: false, isSkin: false, bitten: false, respawnAt: now() + CFG.DEER_RESPAWN });
+      hero = players.get(w.tiedBy) || null;
+      if (hero) hero.skinKills++;
+      broadcast({ t: 'captured', by: hero ? hero.name : '', byId: hero ? hero.id : 0, left: walkers.size, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+      hangRope();
+      sendRoster();
+      if (!walkers.size) endMatch(true, hero, 'captured');
+      continue;
+    }
+    let x = w.x, z = w.z;
+    if (W.height(x, z) < 2 || W.cabinAt(x, z, 1.5) >= 0) { const p = W.randomLandPoint(rnd, 2.5, 34); x = p.x; z = p.z; }
+    Object.assign(d, { x, z, y: W.height(x, z), hidden: false, alive: true, state: 'walk', timer: 4, tx: x + 20, tz: z, bitesLeft: CFG.BITES_PER_DAY, nextHuntAt: now() + CFG.HUNT_FIRST + rnd() * 20 });
+    Object.assign(w, { mode: 'disguised', bash: null, climb: null, collapseAt: 0, downUntil: 0 });
+  }
+  // the deer that were bitten yesterday and lived through the night are not deer any more
+  let turned = 0;
+  for (const d of deer) {
+    if (match.over || !d.alive || !d.bitten || d.bittenDay >= cycle.dayCount || walkers.size >= CFG.MAX_WALKERS) continue;
+    makeWalker(d, false);
+    turned++;
+  }
   // the island mends itself by daylight
   for (const list of W.BARRIERS) for (const [i, b] of list.entries()) {
     if (b.hp <= 0) b.locked = false;
@@ -464,6 +602,7 @@ function startDay() {
   }
   broadcast({ t: 'bars', list: barView() });
   broadcast({ t: 'day', ...phaseInfo() });
+  if (turned) broadcast({ t: 'deerTurned', n: turned, count: skinCount() });
   for (const p of players.values()) {
     if (!p.joined) continue;
     if (p.isSkin) { p.stunUntil = 0; if (p.alive) setForm(p, 'human'); continue; }
@@ -503,6 +642,14 @@ function segHitsBox(ax, az, bx, bz, hx, hz) {
 }
 const BX = W.CABIN_W / 2 + 0.3, BZ = W.CABIN_D / 2 + 0.3;     // the cabin footprint
 const KX = W.CABIN_W / 2 + 2.4, KZ = W.CABIN_D / 2 + 2.4;     // corners to walk around it
+// Where it stands to break in or climb through: [fx, fz] on one side, [ex, ez] on the other. Far enough
+// back that its head and antlers stay out of the wall. cramped: furniture in the way.
+const SIEGE_OFF = 2.4;
+const SIEGE = W.CABINS.map((c) => W.OPENINGS.map((o) => {
+  const i = W.openingInfo(c.i, o.i, SIEGE_OFF);
+  const side = (x, z) => { const [px, pz] = W.collide(x, z, 0.6, true); return { x: px, z: pz, cramped: Math.hypot(px - x, pz - z) > 0.3 }; };
+  return { out: side(i.ox, i.oz), in: side(i.ix, i.iz) };
+}));
 // steer toward (tx,tz) without walking face-first into a cabin: go via its corners
 function routeAround(x, z, tx, tz) {
   for (const c of W.CABINS) {
@@ -522,153 +669,298 @@ function routeAround(x, z, tx, tz) {
 
 // The skinwalker and its prey are on opposite sides of a cabin wall: pick a way through.
 // Open doors and smashed windows are cheap; intact barriers cost time to break.
-function siegeStep(tx, tz) {
-  const sc = W.cabinAt(skin.x, skin.z), tc = W.cabinAt(tx, tz);
+function siegeStep(w, tx, tz) {
+  const sc = W.cabinAt(w.x, w.z), tc = W.cabinAt(tx, tz);
   if (sc === tc) return null;
   const ci = sc >= 0 ? sc : tc, leaving = sc >= 0;
   let best = null, bd = Infinity;
   for (const o of W.OPENINGS) {
-    const info = W.openingInfo(ci, o.i);
-    const fx = leaving ? info.ix : info.ox, fz = leaving ? info.iz : info.oz;
-    const ex = leaving ? info.ox : info.ix, ez = leaving ? info.oz : info.iz;
+    const s = SIEGE[ci][o.i], { x: fx, z: fz, cramped } = leaving ? s.in : s.out, { x: ex, z: ez } = leaving ? s.out : s.in;
     const open = W.passable(ci, o.i, true);
-    let cost = Math.hypot(fx - skin.x, fz - skin.z) * 1.3 + Math.hypot(tx - ex, tz - ez);
+    let cost = Math.hypot(fx - w.x, fz - w.z) * 1.3 + Math.hypot(tx - ex, tz - ez);
+    if (cramped || s.in.cramped) cost += 12;
     if (!open) cost += 8 + W.BARRIERS[ci][o.i].hp * 0.3;
-    if (skin.bash && skin.bash.c === ci && skin.bash.o === o.i) cost -= 15; // keep at it
+    if (w.bash && w.bash.c === ci && w.bash.o === o.i) cost -= 15; // keep at it
     if (cost < bd) { bd = cost; best = { c: ci, o: o.i, fx, fz, ex, ez, open, kind: o.kind }; }
   }
   return best;
 }
 
-function updateSkin(dt, t) {
-  if (cycle.phase !== 'night' || skin.mode === 'disguised' || match.over) return;
+// the nearest baited trap it can smell, or null
+function smellBait(w) {
+  if (rope.spoiled) return null; // they have learned
+  let best = null, bd = CFG.LURE_RANGE;
+  for (const tr of traps.values()) {
+    if (!tr.armed || !tr.bait || (w.atePoisonAt && tr.bait === 2)) continue;
+    const d = Math.hypot(tr.x - w.x, tr.z - w.z);
+    if (d < bd) { bd = d; best = tr; }
+  }
+  return best;
+}
 
+// the hunters keeping an eye on a tied skinwalker
+function isGuarded(w) {
+  for (const p of players.values()) {
+    if (isHunter(p) && p.form === 'human' && sees(p, w.x, w.y + 0.7, w.z, CFG.GUARD_ANGLE, CFG.GUARD_RANGE)) return true;
+  }
+  return false;
+}
+
+function tearRope(w, t) {
+  const [p] = nearestPlayer(w.x, w.z, 1e9, isHunter);
+  Object.assign(w, { tied: false, tiedBy: 0, strain: 0, mode: 'flee', downUntil: 0, atePoisonAt: 0, attackCd: t + 2, fleeUntil: t + CFG.SKIN_FLEE_TIME * 1.3, fleeFrom: p ? { x: p.x, z: p.z } : { x: w.x + 1, z: w.z } });
+  rope.spoiled = true;
+  for (const q of players.values()) if (q.rope) { q.rope = false; sendInv(q); }
+  broadcast({ t: 'ropeTorn', sid: w.sid, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+  broadcast({ t: 'rope', ...ropeView() });
+}
+
+function updateWalker(w, dt, t) {
   // climbing through a doorway / window: finish the move no matter what
-  if (skin.climb) {
-    const k = Math.min(1, (t - skin.climb.t0) / skin.climb.dur);
-    skin.x = skin.climb.fx + (skin.climb.ex - skin.climb.fx) * k;
-    skin.z = skin.climb.fz + (skin.climb.ez - skin.climb.fz) * k;
-    skin.y = W.height(skin.x, skin.z);
-    skin.mode = 'climb';
-    if (k >= 1) skin.climb = null;
+  if (w.climb) {
+    const k = Math.min(1, (t - w.climb.t0) / w.climb.dur);
+    w.x = w.climb.fx + (w.climb.ex - w.climb.fx) * k;
+    w.z = w.climb.fz + (w.climb.ez - w.climb.fz) * k;
+    w.y = W.height(w.x, w.z);
+    w.mode = 'climb';
+    if (k >= 1) w.climb = null;
     return;
   }
 
-  // bear traps stun it
+  if (w.tied) {
+    // bound, and waiting for everybody to look somewhere else
+    w.mode = 'tied';
+    w.strain = isGuarded(w) ? Math.max(0, w.strain - dt * 0.8) : w.strain + dt;
+    if (w.strain >= CFG.ROPE_HOLD) tearRope(w, t);
+    return;
+  }
+
+  // the poison finally bites: it drops where it stands
+  if (w.collapseAt && t >= w.collapseAt) {
+    const [x, z, rot] = W.settle(w.x, w.z, w.rot, W.BODIES.fallen);
+    Object.assign(w, { x, z, rot, y: W.height(x, z), collapseAt: 0, downUntil: t + CFG.DOWN_TIME, bash: null, stunUntil: 0, fleeUntil: 0 });
+    broadcast({ t: 'skinDown', sid: w.sid, x: r2(w.x), y: r2(w.y), z: r2(w.z), dur: CFG.DOWN_TIME });
+  }
+  if (w.downUntil) {
+    const beingTied = [...players.values()].some((p) => p.act && p.act.kind === 'tie' && p.act.id === w.sid);
+    if (t < w.downUntil || beingTied) { w.mode = 'down'; return; }
+    w.downUntil = 0; w.atePoisonAt = 0; w.attackCd = t + 1.5;
+    broadcast({ t: 'skinWakes', sid: w.sid, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+  }
+
+  // bear traps stun it — and if there is meat on the plate it gulps that down first
   for (const tr of traps.values()) {
     if (!tr.armed) continue;
-    if (Math.hypot(tr.x - skin.x, tr.z - skin.z) < 1.6) {
+    if (Math.hypot(tr.x - w.x, tr.z - w.z) < 1.6) {
       tr.armed = false; tr.sprungAt = t;
-      skin.stunUntil = t + CFG.SKIN_STUN_TIME;
-      skin.fleeUntil = 0;
-      skin.bash = null;
+      w.stunUntil = t + CFG.SKIN_STUN_TIME;
+      w.fleeUntil = 0;
+      w.bash = null;
+      const ate = rope.spoiled ? 0 : tr.bait;
+      if (ate === 2 && !w.atePoisonAt) { w.atePoisonAt = t; w.collapseAt = t + CFG.POISON_DELAY * (0.85 + rnd() * 0.3); }
       const owner = players.get(tr.owner);
-      broadcast({ t: 'trapSnap', id: tr.id, who: 'skin', by: owner ? owner.name : '?' });
+      broadcast({ t: 'trapSnap', id: tr.id, who: 'skin', ate, by: owner ? owner.name : '?' });
       break;
     }
   }
 
-  if (t < skin.stunUntil) { skin.mode = 'stunned'; return; }
+  if (t < w.stunUntil) { w.mode = 'stunned'; return; }
 
-  let speed = 0, want = skin.rot, gx = null, gz = null;
+  let speed = 0, want = w.rot, gx = null, gz = null;
   let target = null, td = Infinity;
-  if (t < skin.fleeUntil && skin.fleeFrom) {
-    skin.mode = 'flee';
-    skin.bash = null;
+  if (t < w.fleeUntil && w.fleeFrom) {
+    w.mode = 'flee';
+    w.bash = null;
     speed = CFG.SKIN_FLEE_SPEED;
-    const a = angleTo(skin.fleeFrom.x, skin.fleeFrom.z, skin.x, skin.z);
-    gx = skin.x + Math.sin(a) * 40; gz = skin.z + Math.cos(a) * 40;
+    const a = angleTo(w.fleeFrom.x, w.fleeFrom.z, w.x, w.z);
+    gx = w.x + Math.sin(a) * 40; gz = w.z + Math.cos(a) * 40;
   } else {
-    skin.mode = 'hunt';
-    [target, td] = nearestPlayer(skin.x, skin.z, 1e9, (p) => isHunter(p) && t >= p.protectUntil);
-    if (!target) {
+    w.mode = 'hunt';
+    [target, td] = nearestPlayer(w.x, w.z, 1e9, (p) => isHunter(p) && t >= p.protectUntil);
+    const bait = td > CFG.LURE_IGNORE ? smellBait(w) : null;
+    if (bait) {
+      // fresh meat. nothing else matters
+      gx = bait.x; gz = bait.z;
+      speed = CFG.SKIN_SPEED * 1.15;
+      if (t > w.growlAt && td < 60) { w.growlAt = t + 3 + rnd() * 4; broadcast({ t: 'growl', sid: w.sid }); }
+    } else if (!target) {
       speed = 1.5;
-      want = skin.rot + (rnd() - 0.5) * 0.4;
-      skin.bash = null;
+      want = w.rot + (rnd() - 0.5) * 0.4;
+      w.bash = null;
     } else {
-      if (td > 90 && t > skin.teleportAt) {
-        skin.teleportAt = t + CFG.SKIN_TELEPORT_CD;
+      if (td > 90 && t > w.teleportAt) {
+        w.teleportAt = t + CFG.SKIN_TELEPORT_CD;
         // it doesn't walk the long way. it just... arrives. somewhere behind you.
-        const behind = target.yaw + (rnd() - 0.5) * 1.6;
-        for (let k = 0; k < 12; k++) {
-          const r = 32 + rnd() * 14;
+        // (with the sea or a cabin at your back it settles for further and further round the side)
+        for (let k = 0; k < 16; k++) {
+          const r = 32 + rnd() * 14, behind = target.yaw + (rnd() - 0.5) * Math.min(6.28, 1.6 + k * 0.4);
           const x = target.x + Math.sin(behind) * r, z = target.z + Math.cos(behind) * r;
-          if (W.height(x, z) > 1.5 && !W.isInsideCabin(x, z) && W.cabinAt(x, z, 3) < 0) { skin.x = x; skin.z = z; break; }
+          if (W.height(x, z) > 1.5 && !W.isInsideCabin(x, z) && W.cabinAt(x, z, 4) < 0) { [w.x, w.z] = W.collideBody(x, z, w.rot, W.BODIES.beast, { passes: 6 }); break; }
         }
-        td = Math.hypot(target.x - skin.x, target.z - skin.z);
+        td = Math.hypot(target.x - w.x, target.z - w.z);
       }
       gx = target.x; gz = target.z;
       speed = td < 25 ? CFG.SKIN_SPEED : CFG.SKIN_SPEED * 1.25;
-      const sameRoom = W.cabinAt(skin.x, skin.z) === W.cabinAt(target.x, target.z);
-      if (sameRoom && td < 2.6 && Math.abs(target.y - skin.y) < 2.6 && t > skin.attackCd) {
-        skin.attackCd = t + CFG.SKIN_ATTACK_CD;
-        broadcast({ t: 'skinAttack', id: target.id });
+      const sameRoom = W.cabinAt(w.x, w.z) === W.cabinAt(target.x, target.z);
+      if (sameRoom && td < CFG.SKIN_REACH && Math.abs(target.y - w.y) < 2.6 && t > w.attackCd && t - target.lastHurt > 0.5) {
+        w.attackCd = t + CFG.SKIN_ATTACK_CD;
+        broadcast({ t: 'skinAttack', sid: w.sid, id: target.id });
         damagePlayer(target, CFG.SKIN_DMG, null, 'skinwalker');
       }
-      if (sameRoom && td < 2.0) speed = 0;
-      if (t > skin.growlAt && td < 45) { skin.growlAt = t + 4 + rnd() * 5; broadcast({ t: 'growl' }); }
+      if (sameRoom && td < CFG.SKIN_REACH - 0.5) speed = 0;
+      if (t > w.growlAt && td < 45) { w.growlAt = t + 4 + rnd() * 5; broadcast({ t: 'growl', sid: w.sid }); }
     }
   }
+  // poisoned: it slows down and starts to stagger well before it falls
+  const woozy = w.collapseAt ? Math.max(0, 1 - (w.collapseAt - t) / (CFG.POISON_DELAY * 0.7)) : 0;
+  speed *= 1 - woozy * 0.5;
 
   // walls in the way? find a door or window — and break it if it has to
   if (gx !== null) {
-    const step = siegeStep(gx, gz);
-    if (!step) skin.bash = null;
+    const step = siegeStep(w, gx, gz);
+    if (!step) w.bash = null;
     else {
-      const dd = Math.hypot(step.fx - skin.x, step.fz - skin.z);
+      const dd = Math.hypot(step.fx - w.x, step.fz - w.z);
       if (dd < 0.9) {
-        skin.rot = angleTo(skin.x, skin.z, step.ex, step.ez);
+        // line up square with the opening first, so it fits through
+        const k = Math.min(1, dt * 7), fx = w.x, fz = w.z;
+        [w.x, w.z] = W.collide(w.x + (step.fx - w.x) * k, w.z + (step.fz - w.z) * k, 0.55, true);
+        w.rot = turnToward(w.rot, angleTo(step.fx, step.fz, step.ex, step.ez), 8 * dt);
+        w.y = W.footing(w.x, w.z);
+        const lined = dd < 0.35 || Math.hypot(w.x - fx, w.z - fz) < 0.01;
         if (step.open) {
-          skin.climb = { fx: skin.x, fz: skin.z, ex: step.ex, ez: step.ez, t0: t, dur: step.kind === 'door' ? CFG.CLIMB_DOOR : CFG.CLIMB_WINDOW };
-          skin.bash = null;
-          broadcast({ t: 'climb', sid: 0, c: step.c, o: step.o });
+          if (!lined) return;
+          w.climb = { fx: w.x, fz: w.z, ex: step.ex, ez: step.ez, t0: t, dur: step.kind === 'door' ? CFG.CLIMB_DOOR : CFG.CLIMB_WINDOW };
+          w.bash = null;
+          broadcast({ t: 'climb', sid: w.sid, c: step.c, o: step.o });
           return;
         }
-        if (!skin.bash || skin.bash.c !== step.c || skin.bash.o !== step.o) {
-          skin.bash = { c: step.c, o: step.o };
-          skin.bashAt = t + 0.7; // wind up
-          broadcast({ t: 'growl' });
+        if (!w.bash || w.bash.c !== step.c || w.bash.o !== step.o) {
+          w.bash = { c: step.c, o: step.o };
+          w.bashAt = t + 0.7; // wind up
+          broadcast({ t: 'growl', sid: w.sid });
         }
-        skin.mode = 'bash';
-        if (t > skin.bashAt) {
-          skin.bashAt = t + CFG.BASH_CD * (0.75 + rnd() * 0.5);
-          damageBarrier(step.c, step.o, CFG.BASH_DMG * (0.7 + rnd() * 0.6), 0);
+        w.mode = 'bash';
+        if (t > w.bashAt) {
+          w.bashAt = t + CFG.BASH_CD * (0.75 + rnd() * 0.5);
+          damageBarrier(step.c, step.o, CFG.BASH_DMG * (0.7 + rnd() * 0.6), w.sid);
         }
-        skin.y = W.height(skin.x, skin.z);
         return;
       }
-      skin.bash = null;
+      w.bash = null;
       gx = step.fx; gz = step.fz;
       if (dd < 3) speed = Math.min(speed, 2 + dd * 2);
     }
-    if (W.cabinAt(skin.x, skin.z) < 0) [gx, gz] = routeAround(skin.x, skin.z, gx, gz);
-    want = angleTo(skin.x, skin.z, gx, gz);
-    if (t < skin.sidestepUntil) want += skin.sideDir * 1.2;
+    if (W.cabinAt(w.x, w.z) < 0) [gx, gz] = routeAround(w.x, w.z, gx, gz);
+    want = angleTo(w.x, w.z, gx, gz) + Math.sin(t * 2.6) * 0.7 * woozy;
+    if (t < w.sidestepUntil) want += w.sideDir * 1.2;
   }
 
-  skin.rot = turnToward(skin.rot, want, 7 * dt);
-  const ox = skin.x, oz = skin.z;
+  w.rot = turnToward(w.rot, want, 7 * dt);
+  const ox = w.x, oz = w.z;
   if (speed > 0) {
-    const steps = 3;
+    const steps = 3, plan = beastPlan(w);
     for (let i = 0; i < steps; i++) {
-      const nx = skin.x + Math.sin(skin.rot) * speed * dt / steps;
-      const nz = skin.z + Math.cos(skin.rot) * speed * dt / steps;
-      if (W.height(nx, nz) < 0.3) { skin.rot += 1.5; break; }
-      const [cx, cz] = W.collide(nx, nz, 0.5, true);
-      skin.x = cx; skin.z = cz;
+      const nx = w.x + Math.sin(w.rot) * speed * dt / steps;
+      const nz = w.z + Math.cos(w.rot) * speed * dt / steps;
+      if (W.height(nx, nz) < 0.3) { w.rot += 1.5; break; }
+      [w.x, w.z, w.rot] = W.collideBody(nx, nz, w.rot, plan, { beast: true, turn: true, passes: 1 });
     }
     // stuck detection -> sidestep around obstacles
-    const moved = Math.hypot(skin.x - ox, skin.z - oz);
-    if (moved < speed * dt * 0.3) skin.stuckT += dt; else skin.stuckT = Math.max(0, skin.stuckT - dt);
-    if (skin.stuckT > 0.6) { skin.stuckT = 0; skin.sidestepUntil = t + 1.0 + rnd(); skin.sideDir = rnd() < 0.5 ? -1 : 1; }
+    const moved = Math.hypot(w.x - ox, w.z - oz);
+    if (moved < speed * dt * 0.3) w.stuckT += dt; else w.stuckT = Math.max(0, w.stuckT - dt);
+    if (w.stuckT > 0.6) { w.stuckT = 0; w.sidestepUntil = t + 1.0 + rnd(); w.sideDir = rnd() < 0.5 ? -1 : 1; }
   }
-  skin.y = W.height(skin.x, skin.z);
+  w.y = W.footing(w.x, w.z);
+}
+
+// ------------------------------------------------------------------ meat, poison, bait, rope
+const ropeView = () => ({ c: rope.cabin, up: !rope.holder && !rope.backAt && !rope.spoiled ? 1 : 0 });
+function sendInv(p) { send(p.ws, { t: 'inv', meat: p.meat, dosed: p.dosed, rope: p.rope ? 1 : 0 }); }
+// a fresh rope on a hook in one of the cabins
+function hangRope(newMatch) {
+  if (newMatch) rope.spoiled = false;
+  Object.assign(rope, { cabin: Math.floor(rnd() * W.CABINS.length), holder: 0, backAt: 0 });
+  broadcast({ t: 'rope', ...ropeView() });
+}
+// everything a hunter was carrying is gone; the rope finds its way back to a cabin
+function dropCargo(p) {
+  p.act = null;
+  if (p.rope) { rope.holder = 0; rope.backAt = now() + CFG.ROPE_RETURN; }
+  p.meat = 0; p.dosed = 0; p.rope = false;
+  sendInv(p);
+}
+
+// What a hold-to-use action is aimed at, or null when it isn't possible (any more).
+function actTarget(p, kind, id) {
+  if (!p.alive || p.form !== 'human' || match.over) return null;
+  const near = (o, d) => o && Math.hypot(o.x - p.x, o.z - p.z) < d;
+  switch (kind) {
+    case 'butcher': { const c = carcasses.get(id); return near(c, 3.2) && !c.cut && p.meat + p.dosed < CFG.MAX_MEAT ? c : null; }
+    case 'poison': return p.meat > 0 && !rope.spoiled ? p : null;
+    case 'bait': { const tr = traps.get(id); return near(tr, 3) && tr.armed && !rope.spoiled && (p.dosed ? tr.bait < 2 : p.meat && !tr.bait) ? tr : null; }
+    case 'rope': {
+      const c = W.CABINS[rope.cabin], [x, z] = W.cabinToWorld(c, W.ROPE_HOOK.x, W.ROPE_HOOK.z);
+      return ropeView().up && near({ x, z }, 2.8) ? rope : null;
+    }
+    case 'tie': { const w = walkers.get(id); return p.rope && w && w.downUntil && !w.tied && near(w, 4) ? w : null; }
+  }
+  return null;
+}
+function handleUse(p, m) {
+  const kind = String(m.k), id = m.id | 0;
+  if (!Object.hasOwn(CFG.ACTIONS, kind) || !actTarget(p, kind, id)) { stopUse(p); return; }
+  p.act = { kind, id, until: now() + CFG.ACTIONS[kind] };
+  send(p.ws, { t: 'act', k: kind, dur: CFG.ACTIONS[kind] });
+}
+function stopUse(p) { p.act = null; send(p.ws, { t: 'act' }); }
+
+function updateAction(p, t) {
+  const { kind, id, until } = p.act, o = actTarget(p, kind, id);
+  if (!o) { stopUse(p); return; }
+  if (t < until) return;
+  switch (kind) {
+    case 'butcher':
+      o.cut = true; o.until = t + CFG.REMAINS_TIME;
+      p.meat += Math.min(CFG.MEAT_PER_DEER, CFG.MAX_MEAT - p.meat - p.dosed);
+      broadcast({ t: 'carcassCut', id: o.id, by: p.id });
+      break;
+    case 'poison': p.meat--; p.dosed++; break;
+    case 'bait':
+      if (p.dosed) { p.dosed--; if (o.bait) p.meat++; o.bait = 2; } else { p.meat--; o.bait = 1; }
+      broadcast({ t: 'trapBait', id: o.id, bait: o.bait, by: p.id });
+      break;
+    case 'rope':
+      rope.holder = p.id; p.rope = true;
+      broadcast({ t: 'rope', ...ropeView(), by: p.name, byId: p.id });
+      break;
+    case 'tie':
+      Object.assign(o, { tied: true, tiedBy: p.id, strain: 0, downUntil: 0, mode: 'tied' });
+      p.rope = false;
+      broadcast({ t: 'skinTied', sid: o.sid, by: p.name, byId: p.id, x: r2(o.x), y: r2(o.y), z: r2(o.z) });
+      break;
+  }
+  sendInv(p);
+  p.act = null;
+  send(p.ws, { t: 'act', done: kind });
+}
+
+function updateCargo(t) {
+  for (const p of players.values()) if (p.act) updateAction(p, t);
+  if (rope.backAt && t > rope.backAt) hangRope();
+  for (const c of carcasses.values()) if (t > c.until) { carcasses.delete(c.id); broadcast({ t: 'carcassGone', id: c.id }); }
 }
 
 // ------------------------------------------------------------------ players
 function spawnPoint() {
   const s = W.SPAWNS[Math.floor(rnd() * W.SPAWNS.length)];
-  return { x: s.x + (rnd() - 0.5) * 2, y: s.y, z: s.z + (rnd() - 0.5) * 2, yaw: s.yaw };
+  // not on top of another hunter
+  let x = s.x, z = s.z;
+  for (let k = 0; k < 12; k++) {
+    [x, z] = W.collide(s.x + (rnd() - 0.5) * (2 + k * 0.4), s.z + (rnd() - 0.5) * (2 + k * 0.4), W.PLAYER_RADIUS);
+    if (![...players.values()].some((p) => p.joined && p.alive && Math.hypot(p.x - x, p.z - z) < 1)) break;
+  }
+  return { x, y: W.footing(x, z), z, yaw: s.yaw };
 }
 
 function damagePlayer(v, dmg, attacker, cause) {
@@ -678,6 +970,7 @@ function damagePlayer(v, dmg, attacker, cause) {
   send(v.ws, { t: 'hurt', hp: Math.max(0, v.hp), cause, from: attacker ? [r2(attacker.x), r2(attacker.y), r2(attacker.z)] : null });
   if (v.hp <= 0) {
     v.alive = false;
+    dropCargo(v);
     v.deaths++;
     v.respawnAt = now() + CFG.PLAYER_RESPAWN;
     if (attacker && attacker !== v) attacker.kills++;
@@ -718,7 +1011,7 @@ function handleShoot(p, m) {
 
   // gunshots spook nearby (real) deer
   for (const d of deer) {
-    if (!d.alive || d.hidden || d.isSkin) continue;
+    if (!d.alive || d.hidden || d.isSkin || d.state === 'held') continue;
     const dShooter = Math.hypot(d.x - p.x, d.z - p.z), dImpact = Math.hypot(d.x - e[0], d.z - e[2]);
     if (dShooter < 35 || dImpact < 30) setFlee(d, p.x, p.z, 4);
   }
@@ -756,17 +1049,14 @@ function handleShoot(p, m) {
     send(v.ws, { t: 'stunned', dur: v.stunUntil - t, shot: true });
     broadcast({ t: 'skinShot', by: p.name, x: r2(v.x), y: r2(v.y), z: r2(v.z) });
   } else if (hit.type === 'skin') {
-    if (cycle.phase !== 'night' || skin.mode === 'disguised') return;
-    if (Math.hypot(skin.x - e[0], skin.z - e[2]) > 5) return;
+    const w = walkers.get(hit.sid);
+    if (!w || cycle.phase !== 'night' || w.mode === 'disguised') return;
+    if (Math.hypot(w.x - e[0], w.z - e[2]) > 6) return;
     send(p.ws, { t: 'hitConfirm', head: false, kind: 'skin' });
-    if (t >= skin.stunUntil) {
-      skin.fleeUntil = t + CFG.SKIN_FLEE_TIME;
-      skin.fleeFrom = { x: p.x, z: p.z };
-    } else {
-      skin.fleeUntil = skin.stunUntil + CFG.SKIN_FLEE_TIME * 0.6;
-      skin.fleeFrom = { x: p.x, z: p.z };
-    }
-    broadcast({ t: 'skinShot', by: p.name, x: r2(skin.x), y: r2(skin.y), z: r2(skin.z) });
+    if (w.downUntil || w.tied) return; // out cold or bound: it can't run, and bullets don't kill it
+    w.fleeUntil = t >= w.stunUntil ? t + CFG.SKIN_FLEE_TIME : w.stunUntil + CFG.SKIN_FLEE_TIME * 0.6;
+    w.fleeFrom = { x: p.x, z: p.z };
+    broadcast({ t: 'skinShot', by: p.name, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
   }
 }
 
@@ -833,11 +1123,11 @@ function handleTrap(p, m) {
     traps.delete(old.id);
     broadcast({ t: 'trapRemove', id: old.id });
   }
-  const tr = { id: nextTrapId++, owner: p.id, x, z, y: W.height(x, z), armed: true, sprungAt: 0, placedAt: now() };
+  const tr = { id: nextTrapId++, owner: p.id, x, z, y: W.height(x, z), armed: true, sprungAt: 0, placedAt: now(), bait: 0 };
   traps.set(tr.id, tr);
   broadcast({ t: 'trapAdd', trap: trapView(tr) });
 }
-const trapView = (tr) => ({ id: tr.id, owner: tr.owner, x: r2(tr.x), y: r2(tr.y), z: r2(tr.z), armed: tr.armed });
+const trapView = (tr) => ({ id: tr.id, owner: tr.owner, x: r2(tr.x), y: r2(tr.y), z: r2(tr.z), armed: tr.armed, bait: tr.bait });
 
 function checkPlayerTraps(t) {
   for (const p of players.values()) {
@@ -877,6 +1167,7 @@ wss.on('connection', (ws) => {
     kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastChat: 0,
     infected: false, infectedDay: 0, isSkin: false, form: 'human', stunUntil: 0, lastClaw: 0, lastShift: 0,
     speed: 0, lastSt: now(), lastHurt: 0, hpSent: 0, lastLife: false, spectator: false,
+    meat: 0, dosed: 0, rope: false, act: null, // act: the hold-to-use action in progress
   };
   players.set(id, p);
   ws.isAlive = true;
@@ -891,7 +1182,7 @@ wss.on('connection', (ws) => {
       p.joined = true; p.alive = true; p.hp = 100;
       send(ws, {
         t: 'welcome', id, color: p.color, spawn: sp, cfg: { maxTraps: CFG.MAX_TRAPS, misses: CFG.MISSES_FOR_NIGHT },
-        traps: [...traps.values()].map(trapView), bars: barView(), ...phaseInfo(),
+        traps: [...traps.values()].map(trapView), bars: barView(), carcasses: [...carcasses.values()].map(carcassView), rope: ropeView(), ...phaseInfo(),
       });
       sendRoster();
       broadcast({ t: 'chat', sys: true, text: `${p.name} washed up on the island.` });
@@ -918,6 +1209,8 @@ wss.on('connection', (ws) => {
       case 'claw': handleClaw(p); break;
       case 'shift': handleShift(p); break;
       case 'lock': handleLock(p, m); break;
+      case 'use': handleUse(p, m); break;
+      case 'unuse': if (p.act) stopUse(p); break;
       case 'chat': {
         const text = String(m.text || '').slice(0, 140).trim();
         if (text && now() - p.lastChat > 0.5) { p.lastChat = now(); broadcast({ t: 'chat', name: p.name, color: p.color, text }); }
@@ -927,6 +1220,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    dropCargo(p);
     players.delete(id);
     for (const tr of [...traps.values()]) if (tr.owner === id) { traps.delete(tr.id); broadcast({ t: 'trapRemove', id: tr.id }); }
     if (p.joined) { broadcast({ t: 'chat', sys: true, text: `${p.name} vanished.` }); sendRoster(); checkHuntersLeft(); }
@@ -942,6 +1236,7 @@ setInterval(() => {
 }, 30000);
 
 // ------------------------------------------------------------------ main loop
+const SKIN_MODE = { hunt: 0, flee: 1, stunned: 2, bash: 3, climb: 4, down: 5, tied: 6, captured: 7 };
 const TICK = 1 / 20;
 let last = now();
 setInterval(() => {
@@ -951,7 +1246,6 @@ setInterval(() => {
 
   if (match.over) { if (t > match.resetAt) resetMatch(); }
   else if (t > cycle.endsAt) { if (cycle.phase === 'day') startNight('time'); else startDay(); }
-  if (skin.deerId === -1 && skin.pendingPickAt && t > skin.pendingPickAt && cycle.phase === 'day') pickSkin(true);
 
   for (const p of players.values()) {
     if (p.joined && p.alive && p.hp < 100 && t - p.lastHurt > CFG.REGEN_DELAY) {
@@ -966,8 +1260,10 @@ setInterval(() => {
     }
   }
   for (const d of deer) updateDeer(d, dt, t);
-  updateSkin(dt, t);
+  if (cycle.phase === 'night' && !match.over) for (const w of walkers.values()) updateWalker(w, dt, t);
+  keepApart();
   checkPlayerTraps(t);
+  updateCargo(t);
 
   if (!players.size) return;
   const P = [], D = [], S = [];
@@ -986,9 +1282,12 @@ setInterval(() => {
     const flags = (p.alive ? 1 : 0) | (p.crouch ? 2 : 0) | (p.flash ? 4 : 0) | (p.scoped ? 8 : 0) | (t < p.trappedUntil ? 16 : 0);
     P.push([p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), flags]);
   }
-  for (const d of deer) if (d.alive && !d.hidden) D.push([d.id, r2(d.x), r2(d.y), r2(d.z), r2(d.rot), STATE_CODE[d.state] ?? 0, d.buck ? 1 : 0]);
-  const SM = { hunt: 0, flee: 1, stunned: 2, bash: 3, climb: 4 };
-  if (cycle.phase === 'night' && skin.mode !== 'disguised') S.push([0, r2(skin.x), r2(skin.y), r2(skin.z), r2(skin.rot), SM[skin.mode] ?? 0]);
+  for (const d of deer) if (d.alive && !d.hidden) D.push([d.id, r2(d.x), r2(d.y), r2(d.z), r2(d.rot), STATE_CODE[d.state] ?? 0, (d.buck ? 1 : 0) | (d.bitten ? 2 : 0) | (d.isSkin ? 4 : 0)]);
+  if (cycle.phase === 'night') {
+    // flags: 1 = poison at work, 2 = used to be an ordinary deer. last field: how close the rope is to tearing, 0-100
+    for (const w of walkers.values()) S.push([w.sid, r2(w.x), r2(w.y), r2(w.z), r2(w.rot), SKIN_MODE[w.mode] ?? 0, (w.collapseAt ? 1 : 0) | (w.original ? 0 : 2), Math.round((w.strain / CFG.ROPE_HOLD) * 100)]);
+  }
+  for (const c of captives) S.push([c.sid, r2(c.x), r2(c.y), r2(c.z), r2(c.rot), SKIN_MODE.captured, c.original ? 0 : 2, 0]);
   broadcast({ t: 's', ph: cycle.phase === 'day' ? 0 : 1, tl: Math.ceil(cycle.endsAt - t), m: cycle.misses, k: skinCount(), P, D, S });
 }, TICK * 1000);
 

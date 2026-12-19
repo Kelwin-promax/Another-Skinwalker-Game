@@ -192,6 +192,59 @@ export class Sfx {
     o.connect(e); e.connect(node); o.start(t0); o.stop(t0 + 0.3);
   }
 
+  // a deer crying out when teeth close on its neck
+  bleat(pos) {
+    if (!this.ctx) return;
+    const c = this.ctx, t0 = c.currentTime;
+    const { node } = this._out(pos, 35, 0.6);
+    const o = c.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(520, t0); o.frequency.linearRampToValueAtTime(760, t0 + 0.12); o.frequency.exponentialRampToValueAtTime(330, t0 + 0.6);
+    const vib = c.createOscillator(), vg = c.createGain(); vib.frequency.value = 22; vg.gain.value = 45;
+    vib.connect(vg); vg.connect(o.frequency); vib.start(t0); vib.stop(t0 + 0.65);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1300; bp.Q.value = 2;
+    const e = c.createGain(); this._env(e, t0, 0.02, 0.8, 0.6);
+    o.connect(bp); bp.connect(e); e.connect(node); o.start(t0); o.stop(t0 + 0.65);
+  }
+
+  // knife through meat
+  chop(pos) {
+    if (!this.ctx) return;
+    const c = this.ctx;
+    const { node } = this._out(pos, 12, 0.9);
+    for (const w of [0, 0.45, 0.95]) {
+      const t0 = c.currentTime + w, n = this._noise(0.2, w);
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.5;
+      bp.frequency.setValueAtTime(1500, t0); bp.frequency.exponentialRampToValueAtTime(260, t0 + 0.16);
+      const e = c.createGain(); this._env(e, t0, 0.006, 0.9, 0.2);
+      n.connect(bp); bp.connect(e); e.connect(node);
+    }
+  }
+
+  ropeCreak(pos) {
+    if (!this.ctx) return;
+    const c = this.ctx;
+    const { node } = this._out(pos, 15, 0.5);
+    for (let i = 0; i < 5; i++) {
+      const t0 = c.currentTime + i * 0.42, o = c.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(70 + i * 9, t0); o.frequency.linearRampToValueAtTime(120 + i * 12, t0 + 0.3);
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900 + i * 120; bp.Q.value = 6;
+      const e = c.createGain(); this._env(e, t0, 0.05, 0.9, 0.36);
+      o.connect(bp); bp.connect(e); e.connect(node); o.start(t0); o.stop(t0 + 0.4);
+    }
+  }
+
+  ropeSnap(pos) {
+    if (!this.ctx) return;
+    const c = this.ctx;
+    const { node } = this._out(pos, 45, 1.3);
+    for (const w of [0, 0.09, 0.2]) {
+      const t0 = c.currentTime + w, n = this._noise(0.15, w);
+      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900 + w * 4000;
+      const e = c.createGain(); this._env(e, t0, 0.001, 1, 0.14);
+      n.connect(hp); hp.connect(e); e.connect(node);
+    }
+  }
+
   step(sprint) {
     if (!this.ctx) return;
     const c = this.ctx, t0 = c.currentTime;
@@ -366,7 +419,7 @@ export class Sfx {
     this.subOsc = c.createOscillator(); this.subOsc.type = 'sawtooth'; this.subOsc.frequency.value = this._mtof(26);
     this.subOsc.connect(subLp); subLp.connect(this.subGain); this.subGain.connect(this.mBus); this.subOsc.start();
 
-    this.step = 0;
+    this.beat = 0;
     this.nextT = c.currentTime + 0.1;
     this.mI = 0;
     setInterval(() => this._sched(), 25);
@@ -383,10 +436,10 @@ export class Sfx {
     this.subGain.gain.setTargetAtTime(I > 0.02 ? 0.05 + I * 0.07 : 0, now, 0.6);
     if (this.nextT < now - 0.25) this.nextT = now + 0.03; // we were asleep (background tab)
     while (this.nextT < now + 0.12) {
-      if (I > 0.02) this._playStep(this.step, this.nextT, I);
+      if (I > 0.02) this._playStep(this.beat, this.nextT, I);
       const bpm = 82 + 70 * I;
       this.nextT += 60 / bpm / 4;
-      this.step = (this.step + 1) % 64;
+      this.beat = (this.beat + 1) % 64;
     }
   }
 

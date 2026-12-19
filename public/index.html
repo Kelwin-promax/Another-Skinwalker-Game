@@ -21,6 +21,7 @@
       <div id="phaseLabel">DAY</div>
       <div id="phaseTime">5:00</div>
       <div id="misses" title="Real deer killed during the day. At 4, night falls."></div>
+      <div id="capture" class="hidden"></div>
     </div>
     <div id="feed"></div>
     <div id="crosshair"></div>
@@ -36,11 +37,13 @@
       <div id="rifleState">RIFLE READY</div>
       <div id="trapState">BEAR TRAPS 0/3 placed</div>
       <div id="flashState">FLASHLIGHT ON · ∞ battery [F]</div>
+      <div id="cargo"></div>
       <div id="formState"></div>
     </div>
     <div id="trappedMsg" class="hidden">CAUGHT IN A BEAR TRAP!</div>
     <div id="scopeInfo"></div>
     <div id="prompt"></div>
+    <div id="act" class="hidden"><span id="actText"></span><div class="track"><div id="actFill"></div></div></div>
     <div id="spectate" class="hidden"></div>
   </div>
 
@@ -75,13 +78,14 @@
           <ul>
             <li>Every hunter has a <b>sniper</b> (infinite ammo) and <b>bear traps</b>. Wounds heal after <b>8s</b> out of danger.</li>
             <li>Work together — or shoot each other. Your call.</li>
-            <li><b>One of the 40 deer is a skinwalker.</b> Shoot it during the <b>day</b> and <b>you win</b>.</li>
+            <li><b>One of the 80 deer is a skinwalker.</b> Kill it in daylight and <b>you win</b>. Look closely through the scope: it can't get everything right.</li>
             <li>Every <b>wrong deer</b> killed in daylight counts as a miss. <b>4 misses and night falls instantly.</b></li>
-            <li>At <b>night</b> the skinwalker hunts you. It can't be killed: shoot it to drive it off, or trap it to stun it.</li>
-            <li>By day it feeds on other deer — but only when no one is watching. Look for carcasses.</li>
+            <li><b>It bites other deer</b> when no one is watching. A bitten deer drips blood. Shooting it still counts as a miss, but after <b>one night it becomes another skinwalker</b>. You win when none are left.</li>
+            <li>At <b>night</b> they hunt you. They can't be killed: shoot to drive them off, or trap them.</li>
+            <li><b>Catch one alive:</b> butcher a deer, poison the meat, bait a trap. When the poison drops it, tie it up with the <b>rope from a cabin</b> and <b>don't take your eyes off it until dawn</b>. Look away and it tears loose, and no bait will work again.</li>
             <li>Survive a skinwalker's wound for <b>3 dawns</b> and <b>you become one</b>: a deer by day, a monster by night.</li>
-            <li>Hide in a cabin and <b>bar the doors</b>. It will smash its way through doors and windows: shoot it and trap it until dawn.</li>
-            <li>A turned hunter who gets killed comes back human — die again and you only <b>spectate</b>.</li>
+            <li>Hide in a cabin and <b>bar the doors</b>. They will smash through doors and windows.</li>
+            <li>A turned hunter who gets killed comes back human. Die again and you only <b>spectate</b>.</li>
           </ul>
         </div>
         <div>
@@ -92,13 +96,15 @@
             <li><kbd>LMB</kbd> fire · <kbd>RMB</kbd>/<kbd>V</kbd> scope</li>
             <li><kbd>Scroll</kbd> zoom 2x–16x · <kbd>Shift</kbd> hold breath</li>
             <li><kbd>E</kbd> place bear trap · <kbd>R</kbd> bar / unbar a door</li>
+            <li>hold <kbd>G</kbd> butcher · bait a trap · take the rope · tie</li>
+            <li>hold <kbd>X</kbd> poison a piece of meat</li>
             <li><kbd>F</kbd> flashlight (never runs out)</li>
             <li><kbd>Q</kbd> shapeshift (skinwalkers only)</li>
             <li><kbd>Tab</kbd> scores · <kbd>T</kbd> chat · <kbd>M</kbd> music</li>
           </ul>
         </div>
       </div>
-      <p class="hint">Tip: the skinwalker doesn't graze. It watches.</p>
+      <p class="hint">Tip: the skinwalker doesn't graze, and its tail never goes up when it runs. It watches.</p>
     </div>
   </div>
 

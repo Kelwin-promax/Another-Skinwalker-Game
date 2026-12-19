@@ -1,4 +1,4 @@
-// Low-poly models built from primitives (no external assets needed).
+// Low-poly models built from primitives (no external assets needed). Animals and monsters live in creatures.js.
 import * as THREE from 'three';
 import * as W from '/shared/world.js';
 
@@ -24,64 +24,11 @@ export function box(w, h, d, color, x = 0, y = 0, z = 0, opts) {
   return m;
 }
 const HIT_MAT = new THREE.MeshBasicMaterial({ visible: false });
-function hitbox(w, h, d, x, y, z, data) {
+export function hitbox(w, h, d, x, y, z, data) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), HIT_MAT);
   m.position.set(x, y, z);
   m.userData = data;
   return m;
-}
-
-// ------------------------------------------------------------------ deer
-export function makeDeer(buck, id) {
-  const g = new THREE.Group();
-  const brown = 0x8a5a32, light = 0xc9a374, dark = 0x2e2216, white = 0xeee8dc;
-  g.add(box(0.5, 0.55, 1.25, brown, 0, 1.05, 0));
-  g.add(box(0.42, 0.18, 1.0, light, 0, 0.8, 0));
-  g.add(box(0.46, 0.5, 0.4, brown, 0, 1.12, 0.55));
-  g.add(box(0.13, 0.24, 0.1, white, 0, 1.22, -0.66));
-
-  const neck = new THREE.Group();
-  neck.position.set(0, 1.25, 0.62);
-  g.add(neck);
-  const nm = box(0.24, 0.65, 0.26, brown, 0, 0.28, 0.08);
-  nm.rotation.x = 0.35;
-  neck.add(nm);
-  const head = new THREE.Group();
-  head.position.set(0, 0.6, 0.2);
-  neck.add(head);
-  head.add(box(0.27, 0.27, 0.36, brown, 0, 0, 0.05));
-  head.add(box(0.18, 0.17, 0.28, light, 0, -0.05, 0.3));
-  head.add(box(0.1, 0.08, 0.06, 0x111111, 0, -0.01, 0.45));
-  for (const s of [-1, 1]) {
-    head.add(box(0.05, 0.05, 0.05, 0x080808, s * 0.14, 0.05, 0.12));
-    const ear = box(0.06, 0.22, 0.13, brown, s * 0.17, 0.18, -0.06);
-    ear.rotation.z = -s * 0.7;
-    head.add(ear);
-    if (buck) {
-      const ant = 0xd8c8a0;
-      const beam = box(0.05, 0.45, 0.05, ant, s * 0.12, 0.36, -0.04);
-      beam.rotation.z = -s * 0.4;
-      head.add(beam);
-      const t1 = box(0.04, 0.24, 0.04, ant, s * 0.2, 0.5, 0.06);
-      t1.rotation.x = 0.6;
-      head.add(t1);
-      const t2 = box(0.04, 0.28, 0.04, ant, s * 0.27, 0.62, -0.02);
-      t2.rotation.z = -s * 0.15;
-      head.add(t2);
-    }
-  }
-  const legs = [];
-  for (const [lx, lz] of [[-0.17, 0.48], [0.17, 0.48], [-0.17, -0.45], [0.17, -0.45]]) {
-    const leg = new THREE.Group();
-    leg.position.set(lx, 0.88, lz);
-    leg.add(box(0.11, 0.84, 0.12, brown, 0, -0.42, 0));
-    leg.add(box(0.12, 0.08, 0.14, dark, 0, -0.84, 0.01));
-    g.add(leg);
-    legs.push(leg);
-  }
-  const hb = hitbox(0.7, 1.45, 2.0, 0, 1.15, 0.2, { type: 'deer', id });
-  g.add(hb);
-  return { group: g, legs, neck, hitbox: hb };
 }
 
 // ------------------------------------------------------------------ rifle
@@ -124,29 +71,6 @@ export function makeRifle() {
   g.add(muzzle);
   g.traverse((o) => { o.castShadow = false; });
   return { group: g, muzzle, bolt, eyepiece, reticle };
-}
-
-// first-person skinwalker arms (for players who have turned)
-export function makeClaws() {
-  const g = new THREE.Group();
-  const pale = 0x5b554c, dark = 0x1c1816;
-  const arms = [];
-  for (const s of [-1, 1]) {
-    const a = new THREE.Group();
-    a.position.set(s * 0.32, -0.32, -0.35);
-    const fore = box(0.09, 0.09, 0.55, pale, 0, 0, -0.2);
-    a.add(fore);
-    for (let k = -1; k <= 1; k++) {
-      const c = box(0.018, 0.018, 0.22, dark, k * 0.03, 0.01, -0.56);
-      c.rotation.x = -0.25;
-      a.add(c);
-    }
-    a.rotation.y = s * 0.15;
-    g.add(a);
-    arms.push(a);
-  }
-  g.traverse((o) => { o.castShadow = false; });
-  return { group: g, arms };
 }
 
 // ------------------------------------------------------------------ hunter
@@ -218,225 +142,6 @@ export function makeHunter(color, name, id) {
   const tag = nameSprite(name, color);
   g.add(tag);
   return { group: g, body, torso, legs, arms, hitboxes: [hbBody, hbHead], hbHead, tag, lensMat, muzzle: rifle.muzzle };
-}
-
-// ------------------------------------------------------------------ skinwalker
-// A towering, emaciated thing wearing a deer's skull: digitigrade legs, a ribcage you can
-// count, arms that nearly drag on the ground, a torn hide over its back and eyes that glow.
-let glowTex = null;
-function eyeGlowTexture() {
-  if (glowTex) return glowTex;
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  const x = c.getContext('2d');
-  const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,240,220,1)');
-  g.addColorStop(0.18, 'rgba(255,60,30,0.95)');
-  g.addColorStop(0.5, 'rgba(160,10,0,0.35)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 64, 64);
-  glowTex = new THREE.CanvasTexture(c);
-  return glowTex;
-}
-
-export const SKIN_SCALE = 1.3;
-export function makeSkinwalker() {
-  const g = new THREE.Group();
-  const root = new THREE.Group();
-  root.scale.setScalar(SKIN_SCALE);
-  g.add(root);
-  const skinC = 0x6a6359, sinew = 0x2b2420, bone = 0xd6ccb4, flesh = 0x6e1d16, hide = 0x3b2a1e, antlerC = 0x4a3a2b, clawC = 0x0e0c0b;
-  const fleshMat = mat(flesh, { roughness: 0.5 });
-
-  // ---- legs: hip -> knee (bends back) -> ankle -> hoof, like a deer's hind leg
-  const legs = [];
-  const pelvis = new THREE.Group();
-  pelvis.position.y = 1.72;
-  root.add(pelvis);
-  pelvis.add(box(0.5, 0.26, 0.34, skinC, 0, 0, 0));
-  for (const s of [-1, 1]) pelvis.add(box(0.1, 0.12, 0.14, bone, s * 0.27, 0.08, 0.1)); // jutting hip bones
-  for (const s of [-1, 1]) {
-    const hip = new THREE.Group();
-    hip.position.set(s * 0.21, -0.05, 0);
-    hip.rotation.x = -0.6;
-    hip.add(box(0.24, 0.78, 0.3, skinC, 0, -0.36, -0.02));
-    hip.add(box(0.06, 0.5, 0.06, sinew, s * 0.1, -0.38, 0.13)); // stringy tendon down the thigh
-    const knee = new THREE.Group();
-    knee.position.y = -0.74;
-    knee.rotation.x = 1.3;
-    hip.add(knee);
-    knee.add(box(0.13, 0.12, 0.13, bone, 0, 0, 0));
-    knee.add(box(0.12, 0.72, 0.13, skinC, 0, -0.36, 0));
-    const ankle = new THREE.Group();
-    ankle.position.y = -0.72;
-    ankle.rotation.x = -0.85;
-    knee.add(ankle);
-    ankle.add(box(0.09, 0.6, 0.1, sinew, 0, -0.3, 0));
-    ankle.add(box(0.13, 0.12, 0.2, clawC, 0, -0.62, 0.05)); // split hoof
-    ankle.add(box(0.03, 0.1, 0.16, 0x000000, 0, -0.63, 0.1));
-    pelvis.add(hip);
-    legs.push({ hip, knee, ankle });
-  }
-
-  // ---- torso: hunched forward from the pelvis
-  const torso = new THREE.Group();
-  torso.position.y = 1.72;
-  torso.rotation.x = 0.55;
-  root.add(torso);
-  torso.add(box(0.3, 0.55, 0.22, skinC, 0, 0.3, 0.02)); // starved waist
-  torso.add(box(0.56, 0.62, 0.36, 0x3a332d, 0, 0.84, 0)); // dark chest cavity
-  for (let i = 0; i < 6; i++) {
-    // ribs, pale and pronounced
-    const y = 0.6 + i * 0.09, wid = 0.6 - Math.abs(i - 2.5) * 0.03;
-    torso.add(box(wid, 0.035, 0.05, bone, 0, y, 0.19));
-    for (const s of [-1, 1]) {
-      const r = box(0.05, 0.035, 0.34, bone, s * (wid / 2), y - 0.02, 0.02);
-      r.rotation.x = 0.12;
-      torso.add(r);
-    }
-  }
-  torso.add(box(0.06, 0.55, 0.06, bone, 0, 0.84, 0.21)); // sternum
-  torso.add(box(0.14, 0.18, 0.05, fleshMat, 0.12, 0.42, 0.12)); // an open wound
-  for (let i = 0; i < 9; i++) torso.add(box(0.09, 0.07, 0.09, bone, 0, 0.1 + i * 0.14, -0.2 - Math.sin(i / 8 * Math.PI) * 0.04)); // spine
-  for (const s of [-1, 1]) {
-    const blade = box(0.24, 0.3, 0.06, bone, s * 0.2, 1.05, -0.2);
-    blade.rotation.z = s * 0.3;
-    torso.add(blade);
-  }
-  torso.add(box(0.86, 0.2, 0.3, skinC, 0, 1.18, 0)); // bony shoulders
-  // a stolen hide draped over its back, rotting into tatters
-  const hideG = new THREE.Group();
-  hideG.position.set(0, 1.2, -0.24);
-  torso.add(hideG);
-  const cape = box(0.95, 1.0, 0.05, hide, 0, -0.45, -0.03);
-  cape.rotation.x = -0.12;
-  hideG.add(cape);
-  const tatters = [];
-  for (let i = 0; i < 7; i++) {
-    const tg = new THREE.Group();
-    tg.position.set(-0.42 + i * 0.14, -0.95, -0.08);
-    const len = 0.35 + ((i * 37) % 5) * 0.12;
-    tg.add(box(0.1, len, 0.03, i % 3 === 0 ? 0x2a1d14 : hide, 0, -len / 2, 0));
-    hideG.add(tg);
-    tatters.push(tg);
-  }
-
-  // ---- arms: absurdly long, three joints, four hooked fingers each
-  const arms = [];
-  for (const s of [-1, 1]) {
-    const sh = new THREE.Group();
-    sh.position.set(s * 0.47, 1.15, 0.02);
-    sh.rotation.z = s * 0.12;
-    torso.add(sh);
-    sh.add(box(0.16, 0.16, 0.16, bone, 0, 0, 0));
-    sh.add(box(0.12, 0.95, 0.13, skinC, 0, -0.47, 0));
-    sh.add(box(0.05, 0.4, 0.05, fleshMat, s * 0.06, -0.5, 0.05));
-    const elbow = new THREE.Group();
-    elbow.position.y = -0.95;
-    elbow.rotation.x = -0.35;
-    sh.add(elbow);
-    elbow.add(box(0.11, 0.11, 0.11, bone, 0, 0, 0));
-    elbow.add(box(0.09, 0.95, 0.1, skinC, 0, -0.47, 0));
-    const wrist = new THREE.Group();
-    wrist.position.y = -0.95;
-    elbow.add(wrist);
-    wrist.add(box(0.17, 0.2, 0.07, sinew, 0, -0.08, 0));
-    const fingers = [];
-    for (let k = 0; k < 4; k++) {
-      const f = new THREE.Group();
-      f.position.set(-0.075 + k * 0.05, -0.17, 0.01);
-      f.rotation.x = -0.3;
-      f.add(box(0.03, 0.26, 0.03, skinC, 0, -0.13, 0));
-      const tip = new THREE.Group();
-      tip.position.y = -0.26;
-      tip.rotation.x = -0.5;
-      f.add(tip);
-      tip.add(box(0.026, 0.2, 0.026, sinew, 0, -0.1, 0));
-      const claw = box(0.022, 0.2, 0.03, clawC, 0, -0.27, 0.03);
-      claw.rotation.x = -0.45;
-      tip.add(claw);
-      wrist.add(f);
-      fingers.push(f);
-    }
-    arms.push({ sh, elbow, wrist, fingers, s });
-  }
-
-  // ---- neck + the skull
-  const neck = new THREE.Group();
-  neck.position.set(0, 1.25, 0.06);
-  neck.rotation.x = -0.5;
-  torso.add(neck);
-  for (let i = 0; i < 3; i++) neck.add(box(0.17 - i * 0.015, 0.15, 0.17, i % 2 ? sinew : skinC, 0, 0.08 + i * 0.13, 0));
-  // hunched mass of muscle between the shoulders and the neck
-  const hump = box(0.5, 0.3, 0.36, skinC, 0, 1.3, -0.08);
-  hump.rotation.x = -0.4;
-  torso.add(hump);
-  const head = new THREE.Group();
-  head.position.set(0, 0.42, 0.02);
-  head.scale.setScalar(1.4);
-  neck.add(head);
-  head.add(box(0.34, 0.3, 0.38, bone, 0, 0.08, -0.02));              // cranium
-  head.add(box(0.24, 0.17, 0.42, bone, 0, 0.02, 0.36));              // long snout
-  head.add(box(0.17, 0.13, 0.16, bone, 0, 0.0, 0.62));               // snout tip
-  head.add(box(0.05, 0.05, 0.08, 0x0a0806, -0.04, 0.06, 0.68));      // nasal holes
-  head.add(box(0.05, 0.05, 0.08, 0x0a0806, 0.04, 0.06, 0.68));
-  head.add(box(0.2, 0.04, 0.3, 0x9c927d, 0, 0.12, 0.38));            // cracks along the bridge
-  for (let k = 0; k < 7; k++) for (const s of [-1, 1]) head.add(box(0.025, 0.06, 0.025, 0xeee6d2, s * 0.09, -0.08, 0.2 + k * 0.07)); // upper teeth
-  const eyes = [];
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff2a10, fog: false, toneMapped: false });
-  const glowMat = new THREE.SpriteMaterial({ map: eyeGlowTexture(), color: 0xff3a1a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
-  for (const s of [-1, 1]) {
-    head.add(box(0.11, 0.11, 0.08, 0x050404, s * 0.12, 0.1, 0.16)); // sunken sockets
-    const eye = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.03), eyeMat);
-    eye.position.set(s * 0.12, 0.1, 0.2);
-    head.add(eye);
-    const glow = new THREE.Sprite(glowMat);
-    glow.position.set(s * 0.12, 0.1, 0.24);
-    glow.scale.setScalar(0.32);
-    head.add(glow);
-    eyes.push(glow);
-  }
-  // lower jaw, hinged so it can gape
-  const jaw = new THREE.Group();
-  jaw.position.set(0, -0.06, 0.06);
-  head.add(jaw);
-  jaw.add(box(0.18, 0.07, 0.56, 0xc4b99f, 0, -0.04, 0.27));
-  for (let k = 0; k < 6; k++) for (const s of [-1, 1]) jaw.add(box(0.022, 0.06, 0.022, 0xeee6d2, s * 0.07, 0.02, 0.18 + k * 0.07));
-  jaw.add(box(0.1, 0.02, 0.4, 0x3a0b08, 0, 0.0, 0.25)); // tongue / gore
-  // antlers: a main beam that branches, gnarled and uneven on each side
-  const antlerMat = mat(antlerC);
-  for (const s of [-1, 1]) {
-    let cur = new THREE.Group();
-    cur.position.set(s * 0.12, 0.2, -0.08);
-    cur.rotation.set(-0.35, 0, -s * 0.55);
-    head.add(cur);
-    const segs = s < 0 ? 4 : 5;
-    for (let i = 0; i < segs; i++) {
-      const len = 0.42 - i * 0.04, th = 0.07 - i * 0.01;
-      cur.add(box(th, len, th, antlerMat, 0, len / 2, 0));
-      const tine = new THREE.Group();
-      tine.position.y = len * 0.7;
-      tine.rotation.set(0.9 - (i % 2) * 0.4, 0, s * (i % 2 ? 0.6 : -0.2));
-      tine.add(box(th * 0.7, 0.32 - i * 0.03, th * 0.7, antlerMat, 0, 0.15, 0));
-      cur.add(tine);
-      const nxt = new THREE.Group();
-      nxt.position.y = len;
-      nxt.rotation.set(-0.3 + (i % 2) * 0.15, 0, -s * 0.28);
-      cur.add(nxt);
-      cur = nxt;
-    }
-  }
-  // shreds of hide hanging from the neck
-  for (let i = 0; i < 4; i++) {
-    const strip = box(0.06, 0.3 + i * 0.05, 0.02, hide, -0.12 + i * 0.08, -0.1, -0.12);
-    strip.rotation.x = 0.2;
-    head.add(strip);
-  }
-
-  const hb = hitbox(1.1, 3.0, 1.1, 0, 1.6, 0.25, { type: 'skin' });
-  root.add(hb);
-  return { group: g, root, pelvis, legs, arms, torso, neck, head, jaw, eyes, tatters, hitbox: hb };
 }
 
 // ------------------------------------------------------------------ cabin doors & windows
@@ -673,9 +378,17 @@ export function makeTrap(mine) {
     marker.position.y = 0.05;
     g.add(marker);
   }
+  let bait = null;
   const api = {
-    group: g, closed: false, anim: 0,
+    group: g, closed: false, anim: 0, bait: 0,
     setClosed(c) { api.closed = c; },
+    // puts a piece of meat on the pressure plate (pass a mesh, or null to clear it)
+    setBait(kind, mesh) {
+      if (bait) g.remove(bait);
+      bait = mesh;
+      if (bait) { bait.position.y = 0.04; bait.rotation.y = 0.7; g.add(bait); }
+      api.bait = kind;
+    },
     update(dt) {
       const target = api.closed ? 1 : 0;
       api.anim += Math.sign(target - api.anim) * Math.min(Math.abs(target - api.anim), dt * 14);

@@ -76,7 +76,7 @@ canvas { display: block; }
 .card { background: rgba(14,16,14,.92); border: 1px solid #3a3a32; padding: 24px 32px; text-align: center; }
 #menu { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(ellipse at center, rgba(20,24,18,.55), rgba(0,0,0,.92)); }
-.menuCard { max-width: 820px; }
+.menuCard { max-width: min(1000px, 94vw); max-height: 100vh; overflow-y: auto; box-sizing: border-box; }
 .menuCard h1 { margin: 0; font-size: 54px; letter-spacing: 8px; line-height: 1; color: #e8e0cc; }
 .menuCard h1 span { color: #c4321f; letter-spacing: 22px; font-size: 40px; }
 .menuCard .tag { color: #999; margin: 10px 0 20px; font-style: italic; }
@@ -87,9 +87,9 @@ button { padding: 10px 28px; font-size: 16px; font-weight: 800; letter-spacing: 
 button:hover { background: #e0442e; }
 button:disabled { background: #555; cursor: default; }
 #status { min-height: 20px; color: #e8b04a; font-size: 14px; }
-.cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px; text-align: left; font-size: 14px; color: #ccc; }
+.cols { display: grid; grid-template-columns: 1.9fr 1fr; gap: 24px; text-align: left; font-size: 13.5px; color: #ccc; }
 .cols h3 { color: #e8e0cc; letter-spacing: 3px; font-size: 13px; margin: 4px 0 6px; }
-.cols ul { margin: 0; padding-left: 18px; line-height: 1.6; }
+.cols ul { margin: 0; padding-left: 18px; line-height: 1.5; }
 .keys { list-style: none; padding-left: 0 !important; }
 kbd { background: #2a2a26; border: 1px solid #555; border-radius: 3px; padding: 0 5px; font-size: 12px; color: #fff; }
 .hint { color: #777; font-size: 13px; margin-top: 18px; font-style: italic; }
@@ -117,3 +117,16 @@ kbd { background: #2a2a26; border: 1px solid #555; border-radius: 3px; padding: 
 #gameOver p { font-size: 20px; color: #ddd; letter-spacing: 2px; margin: 8px; }
 #goTimer { color: #999 !important; font-size: 15px !important; }
 @keyframes fadein { from { opacity: 0; transform: scale(1.08); } to { opacity: 1; transform: none; } }
+
+/* meat, bait and capture */
+#compassStrip span.bait { color: #b6e05a; font-size: 11px; top: 6px; }
+#compassStrip span.prey { color: #ff8a5a; }
+#capture { margin-top: 8px; padding: 6px 16px 8px; background: rgba(0,0,0,.55); border-top: 2px solid #ffcf7a; font-size: 14px; letter-spacing: 1px; color: #ffe2ae; white-space: nowrap; }
+#capture small { display: block; margin-top: 3px; font-size: 12px; letter-spacing: 0; color: #ccc; }
+#capture.warn { border-color: #ff4a3a; color: #ff6a5a; animation: pulse .4s ease-in-out infinite; }
+#capture .strain { height: 6px; margin-top: 5px; background: rgba(255,255,255,.15); }
+#capture .strain div { height: 100%; background: #ffcf7a; }
+#capture.warn .strain div { background: #ff4a3a; }
+#act { position: absolute; left: 50%; top: calc(50% + 84px); transform: translateX(-50%); width: 220px; text-align: center; font-size: 12px; font-weight: 800; letter-spacing: 2px; }
+#act .track { height: 8px; margin-top: 5px; }
+#actFill { height: 100%; width: 0; background: #ffcf7a; }
