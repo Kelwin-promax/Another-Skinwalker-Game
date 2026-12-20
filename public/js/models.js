@@ -430,7 +430,7 @@ export function makeCabin(c) {
   }
   const W2 = W.CABIN_W / 2, D2 = W.CABIN_D / 2;
   // roof
-  const H = W.CABIN_H, R = W.ROOF_RISE, over = 0.9;
+  const H = W.CABIN_TOP, R = W.ROOF_RISE, over = 0.9;
   const slope = R / D2;
   const s = D2 + over;
   const len = s * Math.sqrt(1 + slope * slope);

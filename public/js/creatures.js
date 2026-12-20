@@ -477,6 +477,131 @@ const walkerFinger = () => [
   tube([[0, -0.41, 0.065], [0, -0.52, 0.11], [0, -0.6, 0.19], [0, -0.63, 0.29]], 0.017, 0.001, S.claw, S.claw, { sides: 7 }),
 ];
 
+// ---- what the change did to it. The man came out of the deer, and it tore the deer apart on the way:
+// the hide split and was left hanging, bones broke and set wrong, and some of them came out through the skin.
+const STRAND = (a, b, sag, r = 0.005, c = S.gore) => tube([a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - sag, (a[2] + b[2]) / 2 + sag * 0.6], b], r, r * 0.6, c, S.flesh, { sides: 4 });
+// the belly burst open from the breastbone down; the skin either side rolled back, strings of it still across the gap
+function walkerBellyWound() {
+  const out = [
+    ball([0, 0.42, 0.1], [0.085, 0.2, 0.045], S.flesh, { b: S.gore }),
+    ball([0.01, 0.36, 0.13], [0.05, 0.11, 0.025], 0x4a1a15, { b: S.gore }),
+    // what is spilling out of it
+    tube([[0.02, 0.3, 0.13], [0.06, 0.2, 0.17], [0.0, 0.1, 0.18], [-0.05, 0.02, 0.15], [-0.02, -0.08, 0.17]], 0.028, 0.02, 0x4e2a26, 0x2e1210, { sides: 7 }),
+    tube([[-0.03, 0.26, 0.14], [-0.06, 0.12, 0.16], [-0.03, 0.0, 0.14]], 0.022, 0.016, 0x5a3530, 0x2e1210, { sides: 6 }),
+  ];
+  for (const y of [0.28, 0.36, 0.45, 0.53]) out.push(STRAND([-0.085, y, 0.12], [0.085, y + 0.02, 0.12], 0.03 + (y % 0.07) * 0.4, 0.006, S.flesh));
+  // long drips
+  for (const [x, y, l] of [[0.05, 0.25, 0.2], [-0.04, 0.22, 0.32], [0.0, 0.3, 0.14]]) out.push(tube([[x, y, 0.14], [x * 1.1, y - l * 0.6, 0.15], [x, y - l, 0.15]], 0.006, 0.002, S.gore, S.gore, { sides: 4 }));
+  // a long gash down the side, where the ribs split the hide as they spread
+  for (const s of [1, -1]) out.push(ball([s * 0.2, 0.78, 0.02], [0.03, 0.2, 0.05], S.gore, { b: S.flesh, rot: [0.1, 0, s * 0.25] }));
+  return out;
+}
+function walkerBellySkin() {
+  // the rolled-back lips of the split, and the stretch marks running away from it
+  const out = [];
+  for (const s of [1, -1]) {
+    out.push(tube([[s * 0.06, 0.62, 0.12], [s * 0.105, 0.5, 0.135], [s * 0.115, 0.38, 0.13], [s * 0.1, 0.25, 0.12], [s * 0.05, 0.15, 0.11]], 0.022, 0.014, S.skin, S.flesh, { sides: 6 }));
+    for (let i = 0; i < 6; i++) { const y = 0.2 + i * 0.075; out.push(tube([[s * 0.12, y, 0.11], [s * 0.17, y + 0.02, 0.06], [s * 0.2, y + 0.05, 0.0]], 0.006, 0.003, 0x7c5d55, S.shade, { sides: 4 })); }
+  }
+  return out;
+}
+// a bone that broke when the leg bent the wrong way, and came out through the front of the shin
+const walkerShinBreak = () => [
+  ball([0.0, -0.28, 0.05], [0.04, 0.05, 0.03], S.gore, { b: S.flesh }),
+  tube([[0.0, -0.32, 0.03], [0.012, -0.27, 0.1], [0.02, -0.22, 0.15]], 0.02, 0.004, S.bone, S.tip, { sides: 6 }),
+  tube([[-0.01, -0.3, 0.04], [-0.03, -0.31, 0.09], [-0.03, -0.29, 0.12]], 0.012, 0.002, S.old, S.tip, { sides: 5 }),
+  tube([[0.0, -0.31, 0.06], [0.005, -0.4, 0.07], [0.0, -0.5, 0.06]], 0.006, 0.002, S.gore, S.gore, { sides: 4 }),
+];
+// the forearm grew longer than the skin would stretch: it split along the length and the bone shows
+const walkerForearmSplit = () => [
+  ball([0.03, -0.42, 0.0], [0.016, 0.22, 0.03], S.gore, { b: S.flesh }),
+  tube([[0.035, -0.26, 0.0], [0.042, -0.42, 0.004], [0.035, -0.58, 0.0]], 0.013, 0.013, S.bone, S.old, { sides: 5 }),
+  STRAND([0.02, -0.33, 0.03], [0.05, -0.35, -0.02], 0.01, 0.003, S.flesh), STRAND([0.02, -0.48, 0.03], [0.05, -0.5, -0.02], 0.012, 0.003, S.flesh),
+];
+// the shoulder came out of joint and stayed out: the ball of the bone shoves up through a tear
+const walkerShoulderBreak = () => [
+  ball([0.0, 0.07, -0.03], [0.06, 0.04, 0.05], S.gore, { b: S.flesh }),
+  ball([0.0, 0.1, -0.03], [0.045, 0.04, 0.04], S.bone, { b: S.old }),
+  tube([[0.0, 0.03, 0.03], [0.01, -0.05, 0.07], [0.0, -0.18, 0.07]], 0.006, 0.002, S.gore, S.gore, { sides: 4 }),
+];
+// the neck stretched until the skin gave way in rings
+function walkerNeckTears() {
+  const out = [];
+  for (const [y, r] of [[0.12, 0.078], [0.3, 0.07]]) {
+    out.push(loop([0, y, 0.0], r, r * 1.15, 0.013, S.gore, { seg: 16 }));
+    out.push(loop([0, y + 0.03, 0.0], r + 0.008, r * 1.15 + 0.008, 0.008, S.skin, { seg: 16 }));
+  }
+  out.push(STRAND([0.07, 0.1, 0.03], [0.065, 0.16, 0.05], 0.01, 0.004), STRAND([-0.06, 0.28, 0.04], [-0.062, 0.34, 0.03], 0.01, 0.004));
+  return out;
+}
+// patches of the deer's coat that have not come off yet: brown fur stuck to the grey skin, peeling at the edges
+function furPatch(p, r, rot = [0, 0, 0], n = 5) {
+  const out = [ball(p, r, D.coat, { b: D.back, rot })];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2 + 0.3, x = p[0] + Math.cos(a) * r[0] * 0.9, y = p[1] + Math.sin(a) * r[1] * 0.9;
+    out.push(tube([[x, y, p[2]], [x + Math.cos(a) * r[0] * 0.4, y + Math.sin(a) * r[1] * 0.3 - 0.03, p[2] + r[2] * 0.8], [x + Math.cos(a) * r[0] * 0.6, y - 0.08 - (i % 2) * 0.05, p[2] + r[2] * 1.5]], 0.018, 0.002, i % 2 ? D.coat : D.back, D.back, { sides: 4 }));
+  }
+  out.push(loop([p[0], p[1], p[2] - r[2] * 0.3], r[0] * 1.02, r[1] * 1.02, 0.007, S.gore, { rot: [Math.PI / 2 + rot[0], rot[1], rot[2]], seg: 14 }));
+  return out;
+}
+const walkerFurThigh = () => [...furPatch([0.02, -0.28, 0.085], [0.085, 0.17, 0.04]), ...furPatch([-0.05, -0.5, -0.05], [0.05, 0.09, 0.03], [0, 0, 0], 3)];
+const walkerFurArm = () => furPatch([0.02, -0.3, 0.045], [0.05, 0.15, 0.028]);
+const walkerFurTorso = () => [
+  ...furPatch([-0.2, 0.62, 0.05], [0.07, 0.16, 0.08], [0, 0, -0.3]),
+  ...furPatch([0.1, 0.15, 0.08], [0.09, 0.07, 0.04], [0, 0, 0.2], 4),
+];
+
+// the old hoof, split in two when the fingers pushed out through it, still stuck to the back of the hand
+const walkerHoofShell = () => [
+  ...both(tube([[0.012, 0.03, -0.02], [0.03, -0.04, -0.045], [0.035, -0.12, -0.04]], 0.028, 0.008, S.claw, 0x2a221c, { sides: 6 })),
+  ball([0, -0.02, -0.02], [0.03, 0.04, 0.02], S.gore, { b: S.flesh }),
+];
+// the deer's face, emptied out and left hanging off its shoulder by a strip of hide, upside down
+function walkerDeerFace() {
+  const C0 = D.coat, C1 = D.back, W0 = 0xa89a86, N = D.nose, X = 0.27, Z = 0.29;
+  const out = [
+    // the strip of neck hide it hangs by, over the shoulder
+    tube([[0.36, 1.3, -0.04], [0.34, 1.26, 0.12], [0.3, 1.16, 0.22]], 0.06, 0.045, C1, C0, { sides: 6 }),
+    // forehead to nose, upside down: wide at the brow, the muzzle tapering towards the ground
+    loft([
+      { p: [X, 1.17, Z - 0.05], rx: 0.07, ry: 0.03, c: C1, b: C1 }, { p: [X, 1.08, Z - 0.01], rx: 0.105, ry: 0.05, c: C1, b: C0 },
+      { p: [X, 0.98, Z + 0.01], rx: 0.1, ry: 0.055, c: C0, b: C0 }, { p: [X, 0.88, Z + 0.02], rx: 0.07, ry: 0.048, c: C0, b: C1 },
+      { p: [X, 0.78, Z + 0.025], rx: 0.055, ry: 0.042, c: C0, b: C1 }, { p: [X, 0.7, Z + 0.02], rx: 0.05, ry: 0.04, c: W0, b: C1 },
+      { p: [X, 0.64, Z + 0.01], rx: 0.045, ry: 0.036, c: N }, { p: [X, 0.61, Z], rx: 0.02, ry: 0.016, c: N },
+    ], { sides: 12, up: [0, 0, 1] }),
+    // the nostrils
+    ...[1, -1].map((s) => ball([X + s * 0.018, 0.625, Z + 0.035], [0.01, 0.014, 0.006], 0x030202)),
+    // the slack lower lip hanging open, the white chin
+    loft([{ p: [X, 0.7, Z + 0.05], rx: 0.04, ry: 0.012, c: W0 }, { p: [X, 0.62, Z + 0.08], rx: 0.035, ry: 0.012, c: W0, b: N }, { p: [X, 0.56, Z + 0.08], rx: 0.02, ry: 0.008, c: N }], { sides: 7, up: [0, 0, 1] }),
+  ];
+  for (const s of [1, -1]) {
+    // the eyes are holes; the white rings round them are still there, and one lid still has its lashes
+    out.push(ball([X + s * 0.066, 1.0, Z + 0.035], [0.028, 0.045, 0.012], 0x3b1a12, { rot: [0, 0, s * 0.5] }));
+    out.push(ball([X + s * 0.066, 1.0, Z + 0.042], [0.012, 0.034, 0.01], 0x020101, { rot: [0, 0, s * 0.5] }));
+    out.push(tube([[X + s * 0.068, 0.99, Z + 0.05], [X + s * 0.07, 0.95, Z + 0.06], [X + s * 0.068, 0.88, Z + 0.06]], 0.004, 0.002, S.gore, S.gore, { sides: 4 }));
+  }
+  // one ear flopped down beside it, the other torn off at the root
+  out.push(loft([{ p: [X + 0.09, 1.1, Z], rx: 0.02, ry: 0.012, c: C0 }, { p: [X + 0.17, 1.03, Z + 0.01], rx: 0.055, ry: 0.012, c: D.ear, b: C0 }, { p: [X + 0.21, 0.92, Z + 0.02], rx: 0.03, ry: 0.01, c: C0 }, { p: [X + 0.22, 0.86, Z + 0.02], rx: 0.003, ry: 0.003, c: C1 }], { sides: 6, up: [0, 0, 1] }));
+  out.push(ball([X - 0.1, 1.1, Z - 0.005], [0.022, 0.018, 0.016], S.gore));
+  // the torn edge at the top, and the blood run down to the nose
+  out.push(loop([X, 1.15, Z - 0.04], 0.075, 0.035, 0.012, S.gore, { seg: 12 }));
+  out.push(tube([[X, 0.61, Z + 0.02], [X + 0.004, 0.52, Z + 0.03], [X, 0.44, Z + 0.03]], 0.006, 0.002, S.gore, S.gore, { sides: 4 }));
+  return out;
+}
+// the deer's hind legs, emptied of the bones that are now its own, hanging off its hips like sleeves
+function walkerDeerSleeves() {
+  const C0 = 0x7e5c41, C1 = 0x4b3626, out = [];
+  for (const s of [1, -1]) {
+    const x = s * 0.17, sw = s > 0 ? 0 : 0.06;
+    out.push(loft([
+      { p: [x, -0.02, -0.15], rx: 0.06, ry: 0.025, c: C0, b: C1 }, { p: [x * 1.1, -0.3, -0.19 - sw], rx: 0.045, ry: 0.016, c: C0, b: C1 },
+      { p: [x * 1.12, -0.62, -0.17 - sw], rx: 0.03, ry: 0.012, c: C1 }, { p: [x * 1.1, -0.9 - sw, -0.15 - sw], rx: 0.022, ry: 0.012, c: C1 },
+      { p: [x * 1.08, -0.96 - sw, -0.14 - sw], rx: 0.03, ry: 0.024, c: D.hoof }, { p: [x * 1.08, -1.0 - sw, -0.13 - sw], rx: 0.004, ry: 0.004, c: D.hoof },
+    ], { sides: 8, up: [0, 0, 1] }));
+  }
+  return out;
+}
+
 function walkerNeck() {
   const out = [loft([
     { p: [0, -0.05, -0.02], rx: 0.1, ry: 0.12, c: S.skin, b: S.shade }, { p: [0, 0.12, 0.0], rx: 0.07, ry: 0.08, c: S.sinew, b: S.shade },
@@ -520,13 +645,22 @@ function walkerSkull() {
       const z = 0.63 - k * 0.048, h = k === 1 ? 0.12 : k === 0 ? 0.075 : 0.05 + (k % 2) * 0.016, x = 0.034 + Math.min(1, k / 5) * 0.026;
       f(tube([[x, -0.018, z], [x + 0.006, -0.02 - h * 0.55, z + 0.004], [x, -0.02 - h, z - 0.012]], 0.011, 0.001, S.tooth, S.tooth, { sides: 5 }));
     }
-    // antlers: gnarled beams that sweep out, up and back in over its head. One is broken off.
-    // They lie back along its neck, so lowering the head is enough to slip under a lintel.
+    walkerAntlers(f, s, [0, 0, 0]);
+  }
+  // shreds of hide trailing from the back of the skull
+  for (let i = 0; i < 6; i++) { const x = -0.11 + i * 0.044; out.push(tube([[x, 0.06, -0.17], [x * 1.2, -0.08, -0.25], [x * 1.3, -0.26 - (i % 3) * 0.07, -0.22]], 0.026, 0.002, S.hide, S.hide2, { sides: 4 })); }
+  return out;
+}
+// antlers: gnarled beams that sweep out, up and back in over its head. One is broken off.
+// They lie back along its neck, so lowering the head is enough to slip under a lintel. off: moves the base.
+function walkerAntlers(f, s, off) {
+  {
     const broken = s > 0;
-    const A = ([x, y, z]) => { const dy = (y - 0.2) * 0.66, dz = (z + 0.08) * 0.66; return [0.1 + (x - 0.1) * 0.62, 0.2 + dy * 0.82 + dz * 0.57, -0.08 - dy * 0.57 + dz * 0.82]; };
+    const A0 = ([x, y, z]) => { const dy = (y - 0.2) * 0.66, dz = (z + 0.08) * 0.66; return [0.1 + (x - 0.1) * 0.62, 0.2 + dy * 0.82 + dz * 0.57, -0.08 - dy * 0.57 + dz * 0.82]; };
+    const A = (p) => { const [x, y, z] = A0(p); return [x + off[0], y + off[1], z + off[2]]; };
     const beam = [[0.1, 0.2, -0.08], [0.27, 0.36, -0.24], [0.53, 0.62, -0.3], [0.68, 0.98, -0.18], [0.6, 1.32, 0.06], [0.42, 1.5, 0.24]].slice(0, broken ? 4 : 6).map(A);
     const tine = (a, b, c, r) => f(tube([A(a), A(b), A(c)], r * 0.8, 0.003, S.antler, S.tip, { sides: 6, div: 4 }));
-    f(ball([0.1, 0.2, -0.08], [0.058, 0.04, 0.058], S.antler));
+    f(ball(A([0.1, 0.2, -0.08]), [0.058, 0.04, 0.058], S.antler));
     f(tube(beam, 0.044, broken ? 0.026 : 0.006, S.antler, broken ? S.old : S.tip, { sides: 8, div: 4, up: [0, 0, 1] }));
     tine([0.2, 0.3, -0.18], [0.26, 0.44, 0.02], [0.2, 0.6, 0.16], 0.032);
     tine([0.42, 0.5, -0.29], [0.64, 0.56, -0.4], [0.84, 0.74, -0.42], 0.028);
@@ -540,8 +674,74 @@ function walkerSkull() {
     f(tube([[0.46, 0.53, -0.3], [0.48, 0.38, -0.31], [0.45, 0.24, -0.29]].map(A), 0.014, 0.002, S.flesh, S.gore, { sides: 4 }));
     f(tube([[0.62, 0.8, -0.25], [0.65, 0.62, -0.26], [0.63, 0.5, -0.23]].map(A), 0.011, 0.002, S.hide, S.hide2, { sides: 4 }));
   }
-  // shreds of hide trailing from the back of the skull
-  for (let i = 0; i < 6; i++) { const x = -0.11 + i * 0.044; out.push(tube([[x, 0.06, -0.17], [x * 1.2, -0.08, -0.25], [x * 1.3, -0.26 - (i % 3) * 0.07, -0.22]], 0.026, 0.002, S.hide, S.hide2, { sides: 4 })); }
+}
+
+// The original skinwalker wears a man's skull, and it has gone wrong: the cranium too tall, one eye socket
+// sunk deeper and lower than the other, a grin of human teeth running back past where the cheeks should end,
+// a split down the forehead, and a deer's antlers forced out through the temples.
+function walkerHumanSkull() {
+  const out = [
+    loft([
+      { p: [0, 0.1, -0.22], rx: 0.07, ry: 0.07, c: S.old }, { p: [0, 0.16, -0.17], rx: 0.15, ry: 0.17, c: S.bone, b: S.old },
+      { p: [0, 0.19, -0.07], rx: 0.178, ry: 0.215, c: S.bone, b: S.old }, { p: [0, 0.18, 0.04], rx: 0.17, ry: 0.205, c: S.bone, b: S.old },
+      { p: [0, 0.15, 0.12], rx: 0.145, ry: 0.17, c: S.bone, b: S.old }, { p: [0, 0.12, 0.165], rx: 0.105, ry: 0.12, c: S.bone, b: S.old },
+      { p: [0, 0.1, 0.18], rx: 0.04, ry: 0.05, c: S.old },
+    ], { sides: 16, div: 3 }),
+    // the face below the eyes: cheeks and the upper jaw, pushed forward into a snout it was never meant to have
+    loft([
+      { p: [0, -0.01, 0.0], rx: 0.13, ry: 0.07, c: S.bone, b: S.old }, { p: [0, -0.02, 0.1], rx: 0.125, ry: 0.07, c: S.bone, b: S.old },
+      { p: [0, -0.025, 0.19], rx: 0.1, ry: 0.06, c: S.bone, b: S.old }, { p: [0, -0.03, 0.245], rx: 0.07, ry: 0.045, c: S.old },
+    ], { sides: 12 }),
+    // the nose: a black hole shaped like an upside-down heart
+    ball([0, 0.035, 0.2], [0.03, 0.048, 0.03], S.pit),
+    ball([0, 0.06, 0.2], [0.02, 0.025, 0.035], S.gore),
+    // the forehead split open from the hairline to the bridge, still wet
+    tube([[0, 0.39, -0.04], [0.008, 0.34, 0.08], [-0.006, 0.28, 0.14], [0.004, 0.2, 0.18]], 0.022, 0.01, S.gore, S.flesh, { sides: 5 }),
+    tube([[0.03, 0.36, 0.02], [0.06, 0.3, 0.07], [0.05, 0.24, 0.12]], 0.006, 0.003, S.sinew, S.sinew, { sides: 4 }),
+    tube([[-0.04, 0.38, -0.08], [-0.09, 0.33, -0.05], [-0.12, 0.27, -0.06], [-0.15, 0.2, -0.03]], 0.006, 0.003, S.sinew, S.sinew, { sides: 4 }),
+  ];
+  for (const s of [1, -1]) {
+    const f = (g) => out.push(s > 0 ? g : mirror(g));
+    // the sockets: deep and too big, and not level
+    const low = s < 0 ? 0.022 : 0, big = s < 0 ? 1.25 : 1;
+    f(ball([0.07, 0.105 - low, 0.138], [0.055 * big, 0.06 * big, 0.048], S.pit));
+    f(tube([[0.015, 0.175 - low, 0.19], [0.07, 0.19 - low, 0.185], [0.125, 0.165 - low, 0.15], [0.13, 0.1 - low, 0.13]], 0.022, 0.016, S.bone, S.old));
+    // cheekbones, the arch back to the ear hole
+    f(tube([[0.06, 0.03, 0.2], [0.13, 0.04, 0.13], [0.165, 0.06, 0.03], [0.16, 0.07, -0.06]], 0.024, 0.016, S.bone, S.old));
+    f(ball([0.162, 0.05, -0.07], [0.02, 0.026, 0.024], S.pit));
+    // sinew still holding the jaw on
+    f(tube([[0.15, 0.04, -0.02], [0.145, -0.04, 0.0], [0.12, -0.1, 0.02]], 0.014, 0.01, S.flesh, S.gore, { sides: 5 }));
+    // a man's teeth, square and yellow, all the way along — far further back than a mouth goes
+    for (let k = 0; k < 11; k++) {
+      const a = k / 10, z = 0.235 - a * 0.25, x = 0.018 + Math.sin(a * 1.45) * 0.115, h = k < 2 ? 0.05 : 0.036 + (k % 3) * 0.006;
+      f(tube([[x, -0.04, z], [x * 1.02, -0.04 - h * 0.6, z], [x, -0.04 - h, z - 0.004]], 0.013 - a * 0.003, 0.008, S.tooth, S.old, { sides: 5 }));
+    }
+    // and on the cheek, more of them, pushing out through the bone
+    for (let k = 0; k < 4; k++) f(tube([[0.12 + k * 0.012, 0.0 + k * 0.025, 0.12 - k * 0.03], [0.15 + k * 0.012, -0.005 + k * 0.03, 0.125 - k * 0.03]], 0.011, 0.006, S.tooth, S.old, { sides: 5 }));
+    // antlers, forced out through the temples, the skin around them torn
+    walkerAntlers(f, s, [0.06, 0.13, 0.04]);
+    f(loop([0.17, 0.34, -0.03], 0.055, 0.055, 0.014, S.flesh, { rot: [0, 0, -0.9], seg: 10 }));
+  }
+  // hair still stuck to the back of it in clumps, and strips of the face it used to wear
+  for (let i = 0; i < 7; i++) { const x = -0.13 + i * 0.043; out.push(tube([[x, 0.2, -0.2], [x * 1.25, 0.02, -0.27], [x * 1.35, -0.2 - (i % 3) * 0.09, -0.24]], 0.024, 0.002, i % 2 ? S.hide : S.hide2, S.hide2, { sides: 4 })); }
+  return out;
+}
+// the lower jaw that goes with it: a man's, but long, with a chin that hangs too far down
+function walkerHumanJaw() {
+  const out = [
+    ...both(loft([
+      { p: [0.14, 0.05, -0.06], rx: 0.016, ry: 0.045, c: S.old }, { p: [0.14, -0.06, -0.04], rx: 0.02, ry: 0.06, c: S.bone, b: S.old },
+      { p: [0.115, -0.12, 0.06], rx: 0.02, ry: 0.04, c: S.bone, b: S.old }, { p: [0.065, -0.14, 0.16], rx: 0.02, ry: 0.035, c: S.bone, b: S.old }, { p: [0.012, -0.15, 0.2], rx: 0.022, ry: 0.04, c: S.old },
+    ], { sides: 8 })),
+    ball([0, -0.165, 0.2], [0.04, 0.045, 0.03], S.bone, { b: S.old }),
+    loft([ // what is left of a tongue
+      { p: [0, -0.1, 0.0], rx: 0.045, ry: 0.016, c: S.gore }, { p: [0, -0.09, 0.12], rx: 0.04, ry: 0.014, c: S.flesh }, { p: [0.01, -0.12, 0.22], rx: 0.02, ry: 0.008, c: 0x9c2a22 },
+    ], { sides: 8 }),
+  ];
+  for (let k = 0; k < 10; k++) {
+    const a = k / 9, z = 0.19 - a * 0.22, x = 0.016 + Math.sin(a * 1.45) * 0.105, h = 0.03 + (k % 3) * 0.006;
+    out.push(...both(tube([[x, -0.12 + a * 0.03, z], [x, -0.12 + a * 0.03 + h * 0.6, z], [x * 0.98, -0.12 + a * 0.03 + h, z + 0.003]], 0.012, 0.007, S.tooth, S.old, { sides: 5 })));
+  }
   return out;
 }
 function walkerJaw() {
@@ -570,6 +770,7 @@ const chestRopes = () => {
 const shinRopes = () => [-0.5, -0.44, -0.38].map((y, k) => loop([0, y, 0], 0.07, 0.078, 0.02, ROPE, { rot: [0, 0, k % 2 ? 0.1 : -0.1], seg: 14 }));
 
 export const SKIN_SCALE = 1.3;
+export const TURNED_SCALE = 0.72; // a bitten deer that turned: the same horror, a good deal smaller
 const EYE_GEO = new THREE.SphereGeometry(0.026, 8, 6);
 // a bitten deer that became one is smaller and still has some of its rusty coat
 const TURNED_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, color: 0xe0b596, roughness: 0.5 }), GAUNT);
@@ -577,20 +778,23 @@ const TURNED_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, 
 export function makeSkinwalker(turned = false) {
   const g = new THREE.Group();
   const root = joint(g, 0, 0, 0);
-  root.scale.setScalar(SKIN_SCALE * (turned ? 0.86 : 1));
+  root.scale.setScalar(SKIN_SCALE * (turned ? TURNED_SCALE : 1));
   const p = (key, make, m = turned ? TURNED_MAT : GAUNT_MAT) => part('sw-' + key, make, m);
 
   // ---- legs: hip -> knee (bends back) -> ankle -> hoof, like a deer's hind leg
   const legs = [];
   const pelvis = joint(root, 0, 1.83, 0);
   pelvis.add(p('pelvis', walkerPelvis));
+  pelvis.add(part('sw-sleeves', walkerDeerSleeves, HIDE_MAT));
   for (const s of [-1, 1]) {
     const hip = joint(pelvis, s * 0.21, -0.05, 0);
     hip.rotation.x = -0.6;
     hip.add(p('thigh', walkerThigh));
+    if (s < 0) hip.add(part('sw-furthigh', walkerFurThigh, HIDE_MAT));
     const knee = joint(hip, 0, -0.74, 0);
     knee.rotation.x = 1.3;
     knee.add(p('shin', walkerShin));
+    if (s > 0) knee.add(part('sw-shinbreak', walkerShinBreak, WET_MAT));
     const ankle = joint(knee, 0, -0.72, 0);
     ankle.rotation.x = -0.85;
     ankle.add(p('foot', walkerFoot));
@@ -601,6 +805,10 @@ export function makeSkinwalker(turned = false) {
   const torso = joint(root, 0, 1.83, 0);
   torso.rotation.x = 0.55;
   torso.add(p('torso', walkerTorso));
+  torso.add(p('bellyskin', walkerBellySkin));
+  torso.add(part('sw-belly', walkerBellyWound, WET_MAT));
+  torso.add(part('sw-deerface', walkerDeerFace, HIDE_MAT));
+  torso.add(part('sw-furtorso', walkerFurTorso, HIDE_MAT));
   const cape = joint(torso, 0, 1.2, -0.2);
   cape.add(p('cape', walkerCape, CLOTH_MAT));
   const tatters = [];
@@ -617,11 +825,15 @@ export function makeSkinwalker(turned = false) {
     const sh = joint(torso, s * 0.47, 1.15, 0.02);
     sh.rotation.z = s * 0.12;
     sh.add(p('arm', walkerUpperArm));
+    if (s > 0) sh.add(part('sw-shoulder', walkerShoulderBreak, WET_MAT));
+    else sh.add(part('sw-furarm', walkerFurArm, HIDE_MAT));
     const elbow = joint(sh, 0, -0.95, 0);
     elbow.rotation.x = -0.35;
     elbow.add(p('forearm', walkerForearm));
+    if (s < 0) elbow.add(part('sw-forearmsplit', walkerForearmSplit, WET_MAT));
     const wrist = joint(elbow, 0, -0.95, 0);
     wrist.add(p('hand' + s, () => walkerHand(s)));
+    wrist.add(part('sw-hoofshell', walkerHoofShell, WET_MAT));
     const fingers = [];
     for (let k = 0; k < 4; k++) {
       const f = joint(wrist, -0.072 + k * 0.048, -0.17, 0.008);
@@ -637,25 +849,27 @@ export function makeSkinwalker(turned = false) {
   const neck = joint(torso, 0, 1.25, 0.06);
   neck.rotation.x = -0.5;
   neck.add(p('neck', walkerNeck));
+  neck.add(part('sw-necktears', walkerNeckTears, WET_MAT));
   const head = joint(neck, 0, 0.42, 0.02);
-  head.scale.setScalar(1.4);
-  head.add(p('skull', walkerSkull));
+  head.scale.setScalar(turned ? 0.95 : 1.4); // the deer skull on a turned one stays deer-sized; the man's skull is swollen
+  head.add(turned ? p('skull', walkerSkull) : p('hskull', walkerHumanSkull));
   const eyes = [];
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xc8c3ad, fog: false, toneMapped: false });
   const glowMat = new THREE.SpriteMaterial({ map: eyeGlowTexture(), color: 0xaaa899, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(EYE_GEO, eyeMat);
-    eye.position.set(s * 0.128, 0.108, 0.172);
+    // deep in the sockets of the man's skull (the left one sunk lower), or set in the deer's
+    if (turned) eye.position.set(s * 0.128, 0.108, 0.172); else eye.position.set(s * 0.07, 0.105 - (s < 0 ? 0.022 : 0), 0.165);
     head.add(eye);
     const glow = new THREE.Sprite(glowMat);
-    glow.position.set(s * 0.15, 0.108, 0.22);
-    glow.scale.setScalar(0.32);
+    if (turned) glow.position.set(s * 0.15, 0.108, 0.22); else glow.position.set(s * 0.075, 0.105 - (s < 0 ? 0.022 : 0), 0.2);
+    glow.scale.setScalar(turned ? 0.4 : 0.32);
     head.add(glow);
     eyes.push(glow);
   }
   // lower jaw, hinged so it can gape
   const jaw = joint(head, 0, -0.06, 0.06);
-  jaw.add(p('jaw', walkerJaw));
+  jaw.add(turned ? p('jaw', walkerJaw) : p('hjaw', walkerHumanJaw));
 
   const ropes = [part('rope-chest', chestRopes), part('rope-shin', shinRopes), part('rope-shin', shinRopes)];
   [torso, legs[0].knee, legs[1].knee].forEach((o, i) => { ropes[i].visible = false; o.add(ropes[i]); });

@@ -77,6 +77,13 @@ const CFG = {
   CLIMB_CHIMNEY: 5,          // up the wall, over the top and down the flue
   CHIMNEY_AFTER: 13,         // seconds at a cabin that won't give way before it tries the chimney…
   CHIMNEY_WATCHED: 7,       // …or this long if hunters are watching the way in it picked
+  CLIMB_WALL: 1.5,           // up the outside of a cabin to a window of the upper storey
+  PEEK_TIME: 2.6,            // its face against the glass, looking for you
+  PEEKS: 3,                  // windows it looks through before it just breaks in
+  RAGE_TIME: 30,             // once it has seen you inside: it smashes its way in
+  RAGE_SMASH: 3,             // how many windows it tears out on the way
+  RAGE_BASH_CD: 0.42,
+  RAGE_BASH_DMG: 26,
   // --- a night that falls by itself: it feeds on the herd first, then comes for the hunters
   HERD_TIME: 14,             // seconds of feeding before it goes looking for them
   SKIN_SIGHT: 170,
@@ -143,7 +150,7 @@ function makeWalker(d, original) {
     stunUntil: 0, fleeUntil: 0, fleeFrom: null, attackCd: 0, teleportAt: 0, stuckT: 0, sidestepUntil: 0, sideDir: 1, growlAt: 0,
     bash: null, bashAt: 0, climb: null,
     atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
-    sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: 0,
+    sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: 0, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
     v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0, hand: 0,
     hunting: true, herdUntil: 0, feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
   });
@@ -410,15 +417,16 @@ function keepApart() {
     if (!a.free && !b.free) continue;
     const dx = a.e.x - b.e.x, dz = a.e.z - b.e.z;
     if (dx * dx + dz * dz > 25) continue;
+    if (Math.abs((a.e.y ?? 0) - (b.e.y ?? 0)) > 1.8) continue; // one upstairs, one below
     const push = W.bodyPush(a.e.x, a.e.z, a.rot, a.plan, b.e.x, b.e.z, b.rot, b.plan);
     if (!push) continue;
     // a deer gives way to a skinwalker; equals share
     const ka = !b.free ? 1 : !a.free ? 0 : a.free < b.free ? 1 : a.free > b.free ? 0 : 0.5;
     for (const [o, k] of [[a, ka], [b, ka - 1]]) {
       if (!k) continue;
-      const [x, z] = W.collideBody(o.e.x + push[0] * k, o.e.z + push[1] * k, o.rot, o.plan, { beast: o.beast, passes: 1 });
+      const [x, z] = W.collideBody(o.e.x + push[0] * k, o.e.z + push[1] * k, o.rot, o.plan, { beast: o.beast, passes: 1, y: o.e.y });
       if (W.height(x, z) < 0.3) continue;
-      o.e.x = x; o.e.z = z; o.e.y = W.footing(x, z);
+      o.e.x = x; o.e.z = z; o.e.y = W.footing(x, z, (o.e.y ?? 0) + 0.3);
     }
   }
 }
@@ -570,7 +578,7 @@ function startNight(reason) {
     Object.assign(w, {
       x: d.x, y: d.y, z: d.z, rot: d.rot, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1, stuckT: 0,
       bash: null, climb: null, atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
-      sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: now() + 12 + rnd() * 18,
+      sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: now() + 12 + rnd() * 18, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
       v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0,
       hunting: reason !== 'time', herdUntil: now() + CFG.SKIN_TRANSFORM + CFG.HERD_TIME * (0.8 + rnd() * 0.4), feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
     });
@@ -614,7 +622,7 @@ function startDay() {
     let x = w.x, z = w.z;
     if (W.height(x, z) < 2 || W.cabinAt(x, z, 1.5) >= 0) { const p = W.randomLandPoint(rnd, 2.5, 34); x = p.x; z = p.z; }
     Object.assign(d, { x, z, y: W.height(x, z), hidden: false, alive: true, state: 'walk', timer: 4, tx: x + 20, tz: z, bitesLeft: CFG.BITES_PER_DAY, nextHuntAt: now() + CFG.HUNT_FIRST + rnd() * 20 });
-    Object.assign(w, { mode: 'disguised', bash: null, climb: null, collapseAt: 0, downUntil: 0 });
+    Object.assign(w, { mode: 'disguised', bash: null, climb: null, collapseAt: 0, downUntil: 0, cling: null, peek: null, rageUntil: 0, smash: null, peekC: -1 });
   }
   // the deer that were bitten yesterday and lived through the night are not deer any more
   let turned = 0;
@@ -675,9 +683,18 @@ const KX = W.CABIN_W / 2 + 2.4, KZ = W.CABIN_D / 2 + 2.4;     // corners to walk
 const SIEGE_OFF = 2.4;
 const SIEGE = W.CABINS.map((c) => W.OPENINGS.map((o) => {
   const i = W.openingInfo(c.i, o.i, SIEGE_OFF);
-  const side = (x, z) => { const [px, pz] = W.collide(x, z, 0.6, true); return { x: px, z: pz, cramped: Math.hypot(px - x, pz - z) > 0.3 }; };
-  return { out: side(i.ox, i.oz), in: side(i.ix, i.iz) };
+  const side = (x, z, y) => { const [px, pz] = W.collide(x, z, 0.6, true, y); return { x: px, z: pz, cramped: Math.hypot(px - x, pz - z) > 0.3 }; };
+  return { out: side(i.ox, i.oz), in: side(i.ix, i.iz, i.y) };
 }));
+// Up the wall: where it clings under a window of the upper storey (or any window, to look in), face to the logs.
+// Its feet are 1.5 m under the sill, so its skull is level with the glass.
+function wallSpot(ci, oi, off) {
+  const c = W.CABINS[ci], o = W.OPENINGS[oi];
+  const [x, z] = W.cabinToWorld(c, o.x + o.nx * off, o.z + o.nz * off), [ox, oz] = W.cabinToWorld(c, o.x, o.z);
+  return { x, z, rot: angleTo(x, z, ox, oz) };
+}
+const clingSpot = (ci, oi) => ({ ...wallSpot(ci, oi, W.WALL_T / 2 + 0.2), y: W.CABINS[ci].y + W.OPENINGS[oi].y0 - 1.5 });
+const peekSpot = (ci, oi) => wallSpot(ci, oi, W.WALL_T / 2 + 1.05); // downstairs it stands, bent double, at the glass
 // steer toward (tx,tz) without walking face-first into a cabin: the shortest way past its corners.
 // A corner counts as reached from a few steps away, so it runs a curve around it instead of circling it.
 const CORNERS = [[KX, KZ], [KX, -KZ], [-KX, -KZ], [-KX, KZ]], CORNER_NEAR = 2.6;
@@ -717,10 +734,11 @@ const FLUE = [[0, BACK_WALL - SIEGE_OFF, 0], [0.1, BACK_WALL - 1.1, 0.3], [0.5, 
 const BACK_WINDOW = W.OPENINGS.findIndex((o) => o.nz === -1); // what clients that know no chimney are told
 // The skinwalker and its prey are on opposite sides of a cabin wall: pick a way through.
 // Open doors and smashed windows are cheap; intact barriers cost time to break.
-function siegeStep(w, tx, tz) {
+// ty: the height of what it is after, to know which storey it has to get to.
+function siegeStep(w, tx, tz, ty) {
   const sc = W.cabinAt(w.x, w.z), tc = W.cabinAt(tx, tz);
   if (sc === tc) return null;
-  const ci = sc >= 0 ? sc : tc, leaving = sc >= 0;
+  const ci = sc >= 0 ? sc : tc, leaving = sc >= 0, want = leaving || ty === undefined ? 0 : W.storeyAt(tx, tz, ty);
   let best = null, bd = Infinity;
   // which ways in are the hunters looking at? it checks every few seconds, not every time a head turns
   if (now() > w.watchAt || w.watchC !== ci) {
@@ -728,14 +746,16 @@ function siegeStep(w, tx, tz) {
     w.watched = W.OPENINGS.map((o) => { const s = leaving ? SIEGE[ci][o.i].in : SIEGE[ci][o.i].out; return hunterSees(s.x, W.CABINS[ci].y + 1.8, s.z); });
   }
   for (const o of W.OPENINGS) {
+    if (leaving && o.lv) continue; // it leaves downstairs
     const s = SIEGE[ci][o.i], { x: fx, z: fz, cramped } = leaving ? s.in : s.out, { x: ex, z: ez } = leaving ? s.out : s.in;
     const open = W.passable(ci, o.i, true);
     let cost = Math.hypot(fx - w.x, fz - w.z) * 1.3 + Math.hypot(tx - ex, tz - ez);
+    if (o.lv !== want) cost += o.lv ? 25 : 10; // the wrong storey: the stairs, or a climb for nothing
     if (cramped || s.in.cramped) cost += 12;
     if (!open) cost += 8 + W.BARRIERS[ci][o.i].hp * 0.3;
     if (w.bash && w.bash.c === ci && w.bash.o === o.i) cost -= 30; // keep at it
     if (w.watched[o.i]) cost += 18; // it prefers a way in that nobody is watching
-    if (cost < bd) { bd = cost; best = { c: ci, o: o.i, fx, fz, ex, ez, open, kind: o.kind }; }
+    if (cost < bd) { bd = cost; best = { c: ci, o: o.i, fx, fz, ex, ez, open, kind: o.kind, upper: !!o.lv }; }
   }
   // The last resort: the cabin holds, or its way in is being watched. Over the roof and down the chimney.
   if (!leaving && best && !best.open && w.siegeC === ci && w.siegeT > (w.watched[best.o] ? CFG.CHIMNEY_WATCHED : CFG.CHIMNEY_AFTER)) {
@@ -743,6 +763,115 @@ function siegeStep(w, tx, tz) {
     if (!hunterSees(fx, W.CABINS[ci].y + 2, fz)) best = { c: ci, o: BACK_WINDOW, fx, fz, ex, ez, open: true, kind: 'chimney' };
   }
   return best;
+}
+
+// Between the storeys of the cabin it is in: where to head for to take the stairs up or down. null when it is
+// already on the storey it wants (gy: height of the goal, undefined for anything on the ground).
+function stairsStep(w, gx, gz, gy) {
+  const ci = W.cabinAt(w.x, w.z);
+  if (ci < 0) return null;
+  const c = W.CABINS[ci], from = W.storeyAt(w.x, w.z, w.y);
+  const to = W.cabinAt(gx, gz) === ci && gy !== undefined ? W.storeyAt(gx, gz, gy) : 0;
+  if (from === to) return null;
+  const S = W.STAIRS, zm = (S.z0 + S.z1) / 2, [lx, lz] = W.toLocal(c, w.x, w.z), up = to > from;
+  const onStairs = lx > S.x0 - 0.5 && lx < S.x1 + 0.5 && lz > S.z0 - 0.4 && lz < S.z1 + 0.4;
+  const end = up ? S.x1 + 2 : S.x0 - 2, foot = up ? S.x0 - 1.7 : S.x1 + 1.7;
+  if (onStairs) return W.cabinToWorld(c, end, zm);
+  const [fx, fz] = W.cabinToWorld(c, foot, zm);
+  return Math.hypot(fx - w.x, fz - w.z) < 1.1 ? W.cabinToWorld(c, end, zm) : [fx, fz];
+}
+
+// The prey is inside. Before it breaks in, it goes round the windows and looks: the one nearest to where
+// they are, then the next. Upstairs it climbs the wall to look.
+function peekStep(w, target, t) {
+  const tc = W.cabinAt(target.x, target.z);
+  if (tc < 0 || W.cabinAt(w.x, w.z) >= 0 || t < w.rageUntil) return null;
+  if (w.peekC !== tc) { w.peekC = tc; w.peeksLeft = CFG.PEEKS; }
+  if (w.peeksLeft <= 0) return null;
+  const lv = W.storeyAt(target.x, target.z, target.y), c = W.CABINS[tc];
+  let best = null, bd = Infinity;
+  for (const o of W.OPENINGS) {
+    if (o.kind !== 'window' || o.lv !== lv || W.BARRIERS[tc][o.i].hp <= 0 || t - (w.peeked.get(tc * 100 + o.i) ?? -99) < 25) continue;
+    const [ox, oz] = W.cabinToWorld(c, o.x, o.z), d = Math.hypot(ox - target.x, oz - target.z) + Math.hypot(ox - w.x, oz - w.z) * 0.3;
+    if (d < bd) { bd = d; best = o; }
+  }
+  if (!best) return null;
+  const s = best.lv ? SIEGE[tc][best.i].out : peekSpot(tc, best.i);
+  return { c: tc, o: best.i, fx: s.x, fz: s.z, open: false, kind: 'window', upper: !!best.lv, peek: true };
+}
+// Raging: the windows it means to tear out, one after the other, before it goes in
+function smashStep(w, t) {
+  if (t >= w.rageUntil || !w.smash) return null;
+  while (w.smash.length && W.BARRIERS[w.rageC][w.smash[0]].hp <= 0) w.smash.shift();
+  if (!w.smash.length) return null;
+  const oi = w.smash[0], o = W.OPENINGS[oi], s = SIEGE[w.rageC][oi];
+  return { c: w.rageC, o: oi, fx: s.out.x, fz: s.out.z, ex: s.in.x, ez: s.in.z, open: false, kind: 'window', upper: !!o.lv, smash: true };
+}
+// It has seen you through the glass.
+function enrage(w, target, t) {
+  const ci = W.cabinAt(target.x, target.z), lv = W.storeyAt(target.x, target.z, target.y), c = W.CABINS[ci];
+  w.rageUntil = t + CFG.RAGE_TIME; w.rageC = ci; w.peek = null;
+  const near = (o) => { const [x, z] = W.cabinToWorld(c, o.x, o.z); return Math.hypot(x - w.x, z - w.z); };
+  w.smash = W.OPENINGS.filter((o) => o.kind === 'window' && o.lv === lv && W.BARRIERS[ci][o.i].hp > 0).sort((a, b) => near(a) - near(b)).slice(0, CFG.RAGE_SMASH).map((o) => o.i);
+  w.screamAt = t + 6;
+  broadcast({ t: 'skinRage', sid: w.sid, id: target.id, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+}
+// Looking in, from the ground or from the wall. Returns true while it keeps looking.
+function peekTick(w, target, t) {
+  const pk = w.peek, c = W.CABINS[pk.c], o = W.OPENINGS[pk.o];
+  if (!target || W.cabinAt(target.x, target.z) !== pk.c || W.BARRIERS[pk.c][pk.o].hp <= 0) { w.peek = null; return false; }
+  const [ex, ez] = W.cabinToWorld(c, o.x + o.nx * 0.45, o.z + o.nz * 0.45), ey = c.y + (o.y0 + o.y1) / 2;
+  if (t > pk.t0 + 0.7 && Math.hypot(target.x - ex, target.z - ez) < 34 && !W.sightBlocked(ex, ey, ez, target.x, target.y + 1.5, target.z)) {
+    enrage(w, target, t);
+    return false;
+  }
+  if (t > pk.t0 + CFG.PEEK_TIME) { w.peeked.set(pk.c * 100 + pk.o, t); w.peeksLeft--; w.peek = null; return false; }
+  w.mode = 'hunt'; w.v = 0; w.bash = null;
+  return true;
+}
+// Hanging on the outside wall under a window of the upper storey.
+function updateCling(w, dt, t) {
+  const cl = w.cling, s = clingSpot(cl.c, cl.o), b = W.BARRIERS[cl.c][cl.o];
+  Object.assign(w, { x: s.x, z: s.z, y: s.y, rot: s.rot, v: 0, strike: null });
+  const [target] = nearestPlayer(w.x, w.z, 1e9, (p) => isHunter(p) && t >= p.protectUntil);
+  const drop = () => {
+    const [x, z] = W.cabinToWorld(W.CABINS[cl.c], W.OPENINGS[cl.o].x + W.OPENINGS[cl.o].nx * 2.2, W.OPENINGS[cl.o].z + W.OPENINGS[cl.o].nz * 2.2);
+    Object.assign(w, { cling: null, peek: null, bash: null, x, z, y: W.footing(x, z) });
+    broadcast({ t: 'skinDrop', sid: w.sid, x: r2(x), y: r2(w.y), z: r2(z) });
+    return false;
+  };
+  // a bullet or a trap shakes it off; and it doesn't hang there once there is nobody inside
+  if (t < w.stunUntil || t < w.fleeUntil || (w.collapseAt && t >= w.collapseAt) || !target || W.cabinAt(target.x, target.z) !== cl.c) return drop();
+  if (w.peek) { if (peekTick(w, target, t)) return true; if (t >= w.rageUntil && b.hp > 0) return drop(); }
+  if (cl.peek && b.hp > 0 && t >= w.rageUntil) { cl.peek = false; w.peek = { c: cl.c, o: cl.o, t0: t }; w.mode = 'hunt'; return true; }
+  if (b.hp > 0) {
+    w.mode = 'bash';
+    if (!w.bash || w.bash.c !== cl.c || w.bash.o !== cl.o) { w.bash = { c: cl.c, o: cl.o }; w.bashAt = t + 0.5; broadcast({ t: 'growl', sid: w.sid }); }
+    if (t > w.bashAt) {
+      const rage = t < w.rageUntil;
+      w.bashAt = t + (rage ? CFG.RAGE_BASH_CD : CFG.BASH_CD) * (0.75 + rnd() * 0.5);
+      damageBarrier(cl.c, cl.o, (rage ? CFG.RAGE_BASH_DMG : CFG.BASH_DMG) * (0.7 + rnd() * 0.6), w.sid);
+    }
+    return true;
+  }
+  // that one is gone. Raging, it scuttles along the wall to the next window up here; otherwise in it goes
+  const next = smashStep(w, t);
+  if (next && next.upper && next.c === cl.c) {
+    const o = W.OPENINGS[cl.o], n = W.OPENINGS[next.o];
+    if (o.nx === n.nx && o.nz === n.nz) {
+      const to = clingSpot(next.c, next.o);
+      w.climb = { fx: w.x, fz: w.z, ex: to.x, ez: to.z, y0: w.y, ey: to.y, t0: t, dur: CFG.CLIMB_WALL * 0.8, c: cl.c, cling: { c: next.c, o: next.o } };
+      w.cling = null; w.bash = null;
+      broadcast({ t: 'climb', sid: w.sid, c: next.c, o: next.o, kind: 'wall' });
+      return true;
+    }
+  }
+  if (next && next.c === cl.c && !next.upper) return drop();
+  const inn = SIEGE[cl.c][cl.o].in;
+  w.climb = { fx: w.x, fz: w.z, ex: inn.x, ez: inn.z, y0: w.y, ey: W.CABINS[cl.c].y + W.STOREY, t0: t, dur: CFG.CLIMB_WINDOW, c: cl.c };
+  w.cling = null; w.bash = null; w.smash = null;
+  broadcast({ t: 'climb', sid: w.sid, c: cl.c, o: cl.o, kind: 'window' });
+  return true;
 }
 
 // the nearest baited trap it can smell, or null
@@ -832,14 +961,14 @@ function updateStrike(w, dt, t) {
     for (let i = 0; i < steps; i++) {
       const nx = w.x + Math.sin(rot) * speed * dt / steps, nz = w.z + Math.cos(rot) * speed * dt / steps;
       if (W.height(nx, nz) < 0.3) return;
-      [w.x, w.z] = W.collideBody(nx, nz, w.rot, beastPlan(w), { beast: true, passes: 1 });
+      [w.x, w.z] = W.collideBody(nx, nz, w.rot, beastPlan(w), { beast: true, passes: 1, y: w.y });
     }
   };
   if (s.kind === 'claw') {
     const d = there ? Math.hypot(p.x - w.x, p.z - w.z) : Infinity;
     if (there) w.rot = turnToward(w.rot, angleTo(w.x, w.z, p.x, p.z), 2 * dt); // committed: step aside and it misses
     if (d > 1.9) move(d < 6 ? 4.5 : 0, w.rot); // steps into the blow
-    w.y = W.footing(w.x, w.z);
+    w.y = W.footing(w.x, w.z, w.y);
     if (t < s.at) return true;
     const off = there ? angleTo(w.x, w.z, p.x, p.z) - w.rot : 0;
     if (there && d < CFG.SKIN_REACH + 0.2 && Math.abs(p.y - w.y) < 2.6 && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) < CFG.CLAW_ARC && t - p.lastHurt > 0.5) land(w, p);
@@ -850,7 +979,7 @@ function updateStrike(w, dt, t) {
   }
   if (t < s.at) {
     if (there) w.rot = turnToward(w.rot, angleTo(w.x, w.z, p.x, p.z), 6 * dt);
-    w.y = W.footing(w.x, w.z);
+    w.y = W.footing(w.x, w.z, w.y);
     return true;
   }
   if (!s.until) {
@@ -858,16 +987,18 @@ function updateStrike(w, dt, t) {
     s.rot = p ? angleTo(w.x, w.z, p.x, p.z) : w.rot;
     s.dur = Math.max(0.3, Math.min(0.68, (d + 1.2) / CFG.LUNGE_SPEED));
     s.until = t + s.dur;
+    s.base = w.y; // the floor it jumps from: upstairs it must land upstairs
     broadcast({ t: 'skinLeap', sid: w.sid, dur: r2(s.dur), x: r2(w.x), y: r2(w.y), z: r2(w.z) });
   }
   if (t < s.until) {
     w.rot = s.rot;
     move(CFG.LUNGE_SPEED, s.rot);
-    w.y = W.footing(w.x, w.z) + Math.sin(Math.max(0, 1 - (s.until - t) / s.dur) * Math.PI) * 1.1;
+    s.base = W.footing(w.x, w.z, (s.base ?? w.y) + 0.3);
+    w.y = s.base + Math.sin(Math.max(0, 1 - (s.until - t) / s.dur) * Math.PI) * 1.1;
     if (there && !s.hit && Math.hypot(p.x - w.x, p.z - w.z) < CFG.LUNGE_HIT && Math.abs(p.y - w.y) < 2.6) { s.hit = true; land(w, p); s.until = Math.min(s.until, t + 0.08); }
     return true;
   }
-  w.y = W.footing(w.x, w.z);
+  w.y = W.footing(w.x, w.z, (s.base ?? w.y) + 0.3);
   w.v = 0;
   if (t < s.until + (s.hit ? 0.35 : CFG.LUNGE_RECOVER)) return true;
   w.attackCd = t + 0.2;
@@ -880,16 +1011,21 @@ function updateWalker(w, dt, t) {
     const k = Math.min(1, (t - w.climb.t0) / w.climb.dur);
     w.x = w.climb.fx + (w.climb.ex - w.climb.fx) * k;
     w.z = w.climb.fz + (w.climb.ez - w.climb.fz) * k;
-    w.y = W.height(w.x, w.z);
+    w.y = w.climb.y0 !== undefined ? w.climb.y0 + (w.climb.ey - w.climb.y0) * k : W.height(w.x, w.z);
     if (w.climb.flue) {
       const c = W.CABINS[w.climb.c], i = Math.max(1, FLUE.findIndex((s) => s[0] >= k)), a = FLUE[i - 1], b = FLUE[i], f = (k - a[0]) / (b[0] - a[0]);
       [w.x, w.z] = W.cabinToWorld(c, 0, a[1] + (b[1] - a[1]) * f);
       w.y = k >= 1 ? W.footing(w.x, w.z) : Math.max(W.height(w.x, w.z), c.y + a[2] + (b[2] - a[2]) * f);
     }
     w.mode = 'climb';
-    if (k >= 1) w.climb = null;
+    if (k >= 1) {
+      if (w.climb.cling) w.cling = w.climb.cling;
+      else if (w.climb.y0 !== undefined) w.y = W.footing(w.x, w.z, w.y + 0.3);
+      w.climb = null;
+    }
     return;
   }
+  if (w.cling && updateCling(w, dt, t)) return;
 
   if (w.tied) {
     // bound, and waiting for everybody to look somewhere else
@@ -902,7 +1038,7 @@ function updateWalker(w, dt, t) {
   // the poison finally bites: it drops where it stands
   if (w.collapseAt && t >= w.collapseAt) {
     const [x, z, rot] = W.settle(w.x, w.z, w.rot, W.BODIES.fallen);
-    Object.assign(w, { x, z, rot, y: W.height(x, z), collapseAt: 0, downUntil: t + CFG.DOWN_TIME, bash: null, stunUntil: 0, fleeUntil: 0 });
+    Object.assign(w, { x, z, rot, y: W.footing(x, z, w.y), collapseAt: 0, downUntil: t + CFG.DOWN_TIME, bash: null, stunUntil: 0, fleeUntil: 0 });
     broadcast({ t: 'skinDown', sid: w.sid, x: r2(w.x), y: r2(w.y), z: r2(w.z), dur: CFG.DOWN_TIME });
   }
   if (w.downUntil) {
@@ -915,7 +1051,7 @@ function updateWalker(w, dt, t) {
   // bear traps stun it — and if there is meat on the plate it gulps that down first
   for (const tr of traps.values()) {
     if (!tr.armed) continue;
-    if (Math.hypot(tr.x - w.x, tr.z - w.z) < 1.6) {
+    if (Math.hypot(tr.x - w.x, tr.z - w.z) < 1.6 && Math.abs(tr.y - w.y) < 1.5) {
       tr.armed = false; tr.sprungAt = t;
       w.stunUntil = t + CFG.SKIN_STUN_TIME;
       w.fleeUntil = 0;
@@ -934,7 +1070,7 @@ function updateWalker(w, dt, t) {
     else { if (!updateStrike(w, dt, t)) w.strike = null; return; }
   }
 
-  let speed = 0, want = w.rot, gx = null, gz = null;
+  let speed = 0, want = w.rot, gx = null, gz = null, goalY;
   let target = null, td = Infinity, drift = 0;
   if (t < w.fleeUntil && w.fleeFrom) {
     w.mode = 'flee';
@@ -985,7 +1121,14 @@ function updateWalker(w, dt, t) {
           broadcast({ t: 'skinSighting', sid: w.sid, id: target.id, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
         }
         w.sawPlayerId = target.id; w.sawUntil = t + 12;
+        // there you are, behind the glass
+        if (t >= w.rageUntil && W.cabinAt(target.x, target.z) >= 0 && W.cabinAt(w.x, w.z) < 0) enrage(w, target, t);
       }
+      if (w.peek) {
+        if (!w.cling) { const s = peekSpot(w.peek.c, w.peek.o); w.rot = turnToward(w.rot, s.rot, 6 * dt); }
+        if (peekTick(w, target, t)) return;
+      }
+      goalY = target.y;
       if (td > 90 && t > w.teleportAt) {
         w.teleportAt = t + CFG.SKIN_TELEPORT_CD;
         // it doesn't walk the long way. it just... arrives. somewhere behind you.
@@ -1019,7 +1162,9 @@ function updateWalker(w, dt, t) {
 
   // walls in the way? find a door or window — and break it if it has to
   if (gx !== null) {
-    const step = siegeStep(w, gx, gz);
+    const stairs = stairsStep(w, gx, gz, goalY);
+    if (stairs) [gx, gz] = stairs;
+    const step = stairs ? null : (goalY !== undefined && target ? peekStep(w, target, t) || smashStep(w, t) : null) || siegeStep(w, gx, gz, goalY);
     if (step && Math.hypot(W.CABINS[step.c].x - w.x, W.CABINS[step.c].z - w.z) < 18) {
       if (w.siegeC !== step.c) { w.siegeC = step.c; w.siegeT = 0; }
       w.siegeT += dt;
@@ -1028,13 +1173,30 @@ function updateWalker(w, dt, t) {
     else {
       drift = 0;
       const dd = Math.hypot(step.fx - w.x, step.fz - w.z);
-      if (dd < 0.9) {
+      if (dd < (step.peek && !step.upper ? 1.7 : 0.9)) {
         // line up square with the opening first, so it fits through
         const k = Math.min(1, dt * 7), fx = w.x, fz = w.z;
-        [w.x, w.z] = W.collide(w.x + (step.fx - w.x) * k, w.z + (step.fz - w.z) * k, 0.55, true);
-        w.rot = turnToward(w.rot, angleTo(step.fx, step.fz, step.ex, step.ez), 8 * dt);
-        w.y = W.footing(w.x, w.z);
+        [w.x, w.z] = W.collide(w.x + (step.fx - w.x) * k, w.z + (step.fz - w.z) * k, 0.55, true, w.y);
+        const face = step.peek && !step.upper ? peekSpot(step.c, step.o).rot : step.upper ? clingSpot(step.c, step.o).rot : angleTo(step.fx, step.fz, step.ex, step.ez);
+        w.rot = turnToward(w.rot, face, 8 * dt);
+        w.y = W.footing(w.x, w.z, w.y);
         const lined = dd < 0.35 || Math.hypot(w.x - fx, w.z - fz) < 0.01;
+        if (step.upper) {
+          // up the wall like a spider, to the window
+          if (!lined) return;
+          const to = clingSpot(step.c, step.o);
+          w.climb = { fx: w.x, fz: w.z, ex: to.x, ez: to.z, y0: w.y, ey: to.y, t0: t, dur: CFG.CLIMB_WALL, c: step.c, cling: { c: step.c, o: step.o, peek: !!step.peek } };
+          w.rot = to.rot; w.bash = null;
+          broadcast({ t: 'climb', sid: w.sid, c: step.c, o: step.o, kind: 'wall' });
+          return;
+        }
+        if (step.peek) {
+          // face to the glass
+          if (!lined) return;
+          w.peek = { c: step.c, o: step.o, t0: t };
+          w.mode = 'hunt'; w.v = 0;
+          return;
+        }
         if (step.open) {
           if (!lined) return;
           w.climb = { fx: w.x, fz: w.z, ex: step.ex, ez: step.ez, t0: t, dur: step.kind === 'door' ? CFG.CLIMB_DOOR : step.kind === 'chimney' ? CFG.CLIMB_CHIMNEY : CFG.CLIMB_WINDOW, flue: step.kind === 'chimney', c: step.c };
@@ -1050,8 +1212,9 @@ function updateWalker(w, dt, t) {
         }
         w.mode = 'bash';
         if (t > w.bashAt) {
-          w.bashAt = t + CFG.BASH_CD * (0.75 + rnd() * 0.5);
-          damageBarrier(step.c, step.o, CFG.BASH_DMG * (0.7 + rnd() * 0.6), w.sid);
+          const rage = t < w.rageUntil;
+          w.bashAt = t + (rage ? CFG.RAGE_BASH_CD : CFG.BASH_CD) * (0.75 + rnd() * 0.5);
+          damageBarrier(step.c, step.o, (rage ? CFG.RAGE_BASH_DMG : CFG.BASH_DMG) * (0.7 + rnd() * 0.6), w.sid);
         }
         return;
       }
@@ -1078,7 +1241,7 @@ function updateWalker(w, dt, t) {
       const nx = w.x + Math.sin(w.rot + drift) * speed * dt / steps;
       const nz = w.z + Math.cos(w.rot + drift) * speed * dt / steps;
       if (W.height(nx, nz) < 0.3) { if (drift) w.sideDir *= -1; else w.rot += 1.5; break; }
-      [w.x, w.z, w.rot] = W.collideBody(nx, nz, w.rot, plan, { beast: true, turn: true, passes: 1 });
+      [w.x, w.z, w.rot] = W.collideBody(nx, nz, w.rot, plan, { beast: true, turn: true, passes: 1, y: w.y });
     }
     // stuck detection -> sidestep around obstacles
     const moved = Math.hypot(w.x - ox, w.z - oz);
@@ -1087,12 +1250,12 @@ function updateWalker(w, dt, t) {
     // wedged in a corner, head one way and body the other: it pulls itself free
     if (!w.anchor || speed < 2 || Math.hypot(w.x - w.anchor.x, w.z - w.anchor.z) > 1.5) w.anchor = { x: w.x, z: w.z, t };
     else if (t - w.anchor.t > 2) {
-      const [px, pz] = W.collide(w.x, w.z, 1.5, true);
+      const [px, pz] = W.collide(w.x, w.z, 1.5, true, w.y);
       if (Math.hypot(px - w.x, pz - w.z) > 0.05) { w.rot = angleTo(w.x, w.z, px, pz); w.x = px; w.z = pz; w.v = 0; }
       w.anchor = null;
     }
   }
-  w.y = W.footing(w.x, w.z);
+  w.y = W.footing(w.x, w.z, w.y);
 }
 
 // ------------------------------------------------------------------ meat, poison, bait, rope
@@ -1338,6 +1501,7 @@ function handleTrap(p, m) {
   if (!p.alive || p.form !== 'human' || !Array.isArray(m.p)) return;
   const [x, , z] = m.p.map(Number);
   if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+  const floorY = W.footing(x, z, p.y);
   if (Math.hypot(x - p.x, z - p.z) > 4) return;
   if (W.height(x, z) < 0.3) return;
   const mine = [...traps.values()].filter((tr) => tr.owner === p.id).sort((a, b) => a.id - b.id);
@@ -1346,7 +1510,7 @@ function handleTrap(p, m) {
     traps.delete(old.id);
     broadcast({ t: 'trapRemove', id: old.id });
   }
-  const tr = { id: nextTrapId++, owner: p.id, x, z, y: W.height(x, z), armed: true, sprungAt: 0, placedAt: now(), bait: 0 };
+  const tr = { id: nextTrapId++, owner: p.id, x, z, y: floorY, armed: true, sprungAt: 0, placedAt: now(), bait: 0 };
   traps.set(tr.id, tr);
   broadcast({ t: 'trapAdd', trap: trapView(tr) });
 }
@@ -1524,7 +1688,7 @@ setInterval(() => {
   for (const d of deer) if (d.alive && !d.hidden) D.push([d.id, r2(d.x), r2(d.y), r2(d.z), r2(d.rot), STATE_CODE[d.state] ?? 0, (d.buck ? 1 : 0) | (d.bitten ? 2 : 0) | (d.isSkin ? 4 : 0)]);
   if (cycle.phase === 'night') {
     // flags: 1 = poison at work, 2 = used to be an ordinary deer. last field: how close the rope is to tearing, 0-100
-    for (const w of walkers.values()) S.push([w.sid, r2(w.x), r2(w.y), r2(w.z), r2(w.rot), SKIN_MODE[w.mode] ?? 0, (w.collapseAt ? 1 : 0) | (w.original ? 0 : 2), Math.round((w.strain / CFG.ROPE_HOLD) * 100)]);
+    for (const w of walkers.values()) S.push([w.sid, r2(w.x), r2(w.y), r2(w.z), r2(w.rot), SKIN_MODE[w.mode] ?? 0, (w.collapseAt ? 1 : 0) | (w.original ? 0 : 2) | (w.cling ? 4 : 0) | (w.peek ? 8 : 0) | (now() < w.rageUntil ? 16 : 0), Math.round((w.strain / CFG.ROPE_HOLD) * 100)]);
   }
   for (const c of captives) S.push([c.sid, r2(c.x), r2(c.y), r2(c.z), r2(c.rot), SKIN_MODE.captured, c.original ? 0 : 2, 0]);
   const snap = { t: 's', ph: cycle.phase === 'day' ? 0 : 1, tl: Math.ceil(cycle.endsAt - t), m: cycle.misses, k: skinCount(), P, S };

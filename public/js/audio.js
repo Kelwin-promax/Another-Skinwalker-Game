@@ -1,4 +1,9 @@
-// All sounds are synthesized with WebAudio — no audio files needed.
+// Sounds are synthesized with WebAudio, except the chase music and the skinwalker's scream (public/audio).
+const SCARY_FROM = 5.5, SCARY_VOL = 1.25;
+// the chase music is played slower than recorded, so it sounds deeper and heavier (0.8 = about 4 semitones down)
+const MUSIC_RATE = 0.8; // where the loop of the bad part of the chase music starts, and how loud
+// the stretches of scream.mp3 with no gap in them
+const SCREAM_PARTS = [[0.6, 13.3], [15.2, 18.9], [20.6, 22.2]];
 export class Sfx {
   constructor() {
     this.ctx = null;
@@ -197,6 +202,7 @@ export class Sfx {
 
   agonizingSighting(pos) {
     if (!this.ctx) return;
+    if (this.screamRecorded(pos, 3.4, 1.5)) return;
     this.scream(pos, true);
     const c = this.ctx, t0 = c.currentTime;
     const { node } = this._out(pos, 80, 1);
@@ -443,14 +449,150 @@ export class Sfx {
     }
   }
 
+  // ---------------------------------------------------------------- analog horror
+  // the Emergency Alert System attention tone: two sines a little out of tune with each other
+  easTone(dur = 3) {
+    if (!this.ctx) return;
+    const c = this.ctx, t0 = c.currentTime, { node } = this._out(null, 1, 0.28);
+    for (const f of [853, 960]) {
+      const o = c.createOscillator(); o.frequency.value = f;
+      const e = c.createGain();
+      e.gain.setValueAtTime(0.0001, t0); e.gain.exponentialRampToValueAtTime(0.5, t0 + 0.03);
+      e.gain.setValueAtTime(0.5, t0 + dur - 0.05); e.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(e); e.connect(node); o.start(t0); o.stop(t0 + dur + 0.05);
+    }
+    this.tapeStatic(0.5);
+  }
+  // a burst of tape hiss and hum, the sound of the picture tearing
+  tapeStatic(dur = 0.6, vol = 0.35) {
+    if (!this.ctx) return;
+    const c = this.ctx, t0 = c.currentTime, { node } = this._out(null, 1, vol);
+    const n = this._noise(dur), hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1200;
+    const e = c.createGain(); this._env(e, t0, 0.01, 0.8, dur);
+    n.connect(hp); hp.connect(e); e.connect(node);
+    const hum = c.createOscillator(); hum.type = 'sawtooth'; hum.frequency.value = 60;
+    const he = c.createGain(); this._env(he, t0, 0.01, 0.12, dur);
+    hum.connect(he); he.connect(node); hum.start(t0); hum.stop(t0 + dur + 0.05);
+  }
+  // bones snapping and grinding back into the wrong place: a run of dry cracks over a wet, low crunch
+  boneCrack(pos) {
+    if (!this.ctx) return;
+    const c = this.ctx, t0 = c.currentTime, n = 3 + ((Math.random() * 4) | 0);
+    for (let i = 0; i < n; i++) this._click(i * (0.05 + Math.random() * 0.09), 1800 + Math.random() * 2600, 0.9, pos);
+    const { node } = this._out(pos, 14, 0.7);
+    const crunch = this._noise(0.35), lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 520;
+    const e = c.createGain(); this._env(e, t0 + 0.02, 0.01, 0.9, 0.35);
+    crunch.connect(lp); lp.connect(e); e.connect(node);
+  }
+  // claws on logs: something climbing the outside of the cabin
+  skitter(pos) {
+    if (!this.ctx) return;
+    for (let i = 0; i < 14; i++) this._click(i * 0.09 + Math.random() * 0.04, 700 + Math.random() * 1400, 0.45, pos);
+  }
+
+  // ---------------------------------------------------------------- recorded music and scream
+  // audio/chase.mp3 starts calm and turns at 5.05 s, on a hit, into something much worse. The calm part
+  // loops all night; the hit and the bad part only play while a skinwalker is after you.
+  // audio/scream.mp3 is the scream it lets out when it hunts you.
+  // Until they load (or if they can't), the procedural score and scream below stand in.
+  async _loadRecordings() {
+    const c = this.ctx;
+    const get = async (url) => {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(url + ' ' + r.status);
+      const data = await r.arrayBuffer();
+      return new Promise((ok, no) => c.decodeAudioData(data, ok, no));
+    };
+    try {
+      const b = await get('audio/chase.mp3');
+      this.calmBuf = this._loopBuffer(b, 0.1, 4.95, 0.35);
+      this.scaryBuf = this._loopBuffer(b, SCARY_FROM, 11.9, 0.4);
+      this.chaseBuf = b;
+      this.tBus = c.createGain(); this.tBus.gain.value = 1; this.tBus.connect(this.master);
+      this.calmGain = c.createGain(); this.calmGain.gain.value = 0; this.calmGain.connect(this.tBus);
+      const s = c.createBufferSource(); s.buffer = this.calmBuf; s.loop = true; s.playbackRate.value = MUSIC_RATE;
+      s.connect(this.calmGain); s.start();
+      this.trackReady = true;
+    } catch (err) { console.warn('chase music unavailable, using the synth score', err); }
+    try { this.screamBuf = await get('audio/scream.mp3'); } catch (err) { console.warn('scream unavailable', err); }
+  }
+
+  // a piece of a recording that loops without a click: its last `x` seconds are blended into its start
+  _loopBuffer(src, a, e, x) {
+    const sr = src.sampleRate, A = Math.round(a * sr), N = Math.round((e - a - x) * sr), X = Math.round(x * sr);
+    const out = this.ctx.createBuffer(src.numberOfChannels, N, sr);
+    for (let ch = 0; ch < src.numberOfChannels; ch++) {
+      const s = src.getChannelData(ch), o = out.getChannelData(ch);
+      for (let i = 0; i < N; i++) o[i] = s[A + i];
+      for (let i = 0; i < X; i++) { const k = i / X; o[i] = s[A + i] * Math.sqrt(k) + s[A + N + i] * Math.sqrt(1 - k); }
+    }
+    return out;
+  }
+
+  // calm loop at night; when the chase starts, the hit and then the bad part on a loop; back to calm after it
+  _tracks(I) {
+    const c = this.ctx, now = c.currentTime;
+    const on = this._musicOn && I > 0.02;
+    const chase = on && this.chased;
+    this.calmGain.gain.setTargetAtTime(on && !chase ? 0.8 + 0.5 * I : 0, now, chase ? 0.08 : 0.9);
+    if (chase && !this.scary) {
+      // the recording from just before its hit, handed over sample-exact to the loop of what follows
+      const g = c.createGain(); g.gain.value = SCARY_VOL; g.connect(this.tBus);
+      const t0 = now + 0.03, join = SCARY_FROM + 0.5;
+      const hit = c.createBufferSource(); hit.buffer = this.chaseBuf; hit.playbackRate.value = MUSIC_RATE;
+      hit.connect(g); hit.start(t0, 4.85, join - 4.85);
+      const loop = c.createBufferSource(); loop.buffer = this.scaryBuf; loop.loop = true; loop.playbackRate.value = MUSIC_RATE;
+      loop.connect(g); loop.start(t0 + (join - 4.85) / MUSIC_RATE, 0.5);
+      this.scary = { g, srcs: [hit, loop], endAt: 0 };
+    } else if (chase && this.scary.endAt) {
+      // it found you again before the music had died away: no second hit, just back up
+      this.scary.endAt = 0;
+      this.scary.g.gain.cancelScheduledValues(now);
+      this.scary.g.gain.setTargetAtTime(SCARY_VOL, now, 0.15);
+    } else if (!chase && this.scary) {
+      if (!this.scary.endAt) {
+        this.scary.endAt = now + 3.5;
+        this.scary.g.gain.cancelScheduledValues(now);
+        this.scary.g.gain.setTargetAtTime(0, now, 0.8);
+      } else if (now > this.scary.endAt) {
+        for (const s of this.scary.srcs) { try { s.stop(); } catch { /* already over */ } }
+        this.scary.g.disconnect();
+        this.scary = null;
+      }
+    }
+  }
+
+  // the recorded scream: a piece of it, `dur` seconds long, a little higher or lower each time
+  screamRecorded(pos, dur, vol = 1.3) {
+    if (!this.ctx || !this.screamBuf) return false;
+    const c = this.ctx, t0 = c.currentTime;
+    const rate = 0.9 + Math.random() * 0.18, need = dur * rate;
+    const fit = SCREAM_PARTS.filter(([a, b]) => b - a > need + 0.1);
+    if (!fit.length) return false;
+    const [a, b] = fit[(Math.random() * fit.length) | 0];
+    const from = a + Math.random() * (b - a - need);
+    const { node } = this._out(pos, 70, vol);
+    const s = c.createBufferSource(); s.buffer = this.screamBuf; s.playbackRate.value = rate;
+    const e = c.createGain();
+    e.gain.setValueAtTime(0.0001, t0);
+    e.gain.exponentialRampToValueAtTime(1, t0 + 0.05);
+    e.gain.setValueAtTime(1, t0 + dur * 0.6);
+    e.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    s.connect(e); e.connect(node);
+    s.start(t0, from, need + 0.05);
+    return true;
+  }
+
   // ---------------------------------------------------------------- chase music
-  // Procedural score: a heartbeat kick, a menacing bass ostinato, ticking hats, dissonant string
-  // stabs, tremolo violins and brass "braams". Everything speeds up and thickens with intensity
-  // (0 = silence, 0.2 = night dread, 1 = it's right behind you).
-  setChase(i) { this.intensity = i; }
+  // Procedural score (stands in until the recording has loaded): a heartbeat kick, a menacing bass
+  // ostinato, ticking hats, dissonant string stabs, tremolo violins and brass "braams". Everything speeds
+  // up and thickens with intensity (0 = silence, 0.2 = night dread, 1 = it's right behind you).
+  // `chased`: a skinwalker is after this player right now.
+  setChase(i, chased = false) { this.intensity = i; this.chased = chased; }
 
   _musicSetup() {
     const c = this.ctx;
+    this._loadRecordings();
     this.mBus = c.createGain();
     this.mBus.gain.value = 0;
     const comp = c.createDynamicsCompressor();
@@ -496,6 +638,13 @@ export class Sfx {
     if (!c || c.state !== 'running') return;
     const I = this._musicOn ? this.intensity : 0;
     const now = c.currentTime;
+    if (this.trackReady) {
+      this._tracks(I);
+      this.mBus.gain.setTargetAtTime(0, now, 0.4);
+      this.padGain.gain.setTargetAtTime(0, now, 0.4);
+      this.subGain.gain.setTargetAtTime(0, now, 0.4);
+      return;
+    }
     this.mBus.gain.setTargetAtTime(I > 0.02 ? 0.85 : 0, now, 0.4);
     this.padGain.gain.setTargetAtTime(I > 0.45 ? ((I - 0.45) / 0.55) * 0.05 : 0, now, 0.5);
     this.subGain.gain.setTargetAtTime(I > 0.02 ? 0.05 + I * 0.07 : 0, now, 0.6);

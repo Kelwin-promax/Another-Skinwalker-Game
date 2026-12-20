@@ -12,6 +12,15 @@ export const CABIN_D = 14;
 export const CABIN_H = 4.2;
 export const WALL_T = 0.5;
 export const ROOF_RISE = 3;
+// two storeys: the upper floor is STOREY above the ground floor, the eaves are at CABIN_TOP
+export const STOREY = 4.4;
+export const CABIN_TOP = STOREY + CABIN_H;
+// the staircase, in cabin space: it climbs along x from (x0, floor) to (x1, upper floor), between z0 and z1,
+// under an open stairwell with a railing round it
+export const STAIRS = { x0: -2.6, x1: 4.6, z0: -5.4, z1: -3.2 };
+// how high the stairs are here (cabin space), from 0 to STOREY
+export const stairRise = (lx) => STOREY * Math.max(0, Math.min(1, (lx - STAIRS.x0) / (STAIRS.x1 - STAIRS.x0)));
+const inStairs = (lx, lz, pad = 0) => lx > STAIRS.x0 - pad && lx < STAIRS.x1 + pad && lz > STAIRS.z0 - pad && lz < STAIRS.z1 + pad;
 
 // ---------------------------------------------------------------- random / noise
 export function mulberry32(a) {
@@ -74,15 +83,16 @@ const FLAT_R = 15.5;
 const FLAT_BLEND = 16;
 
 // ---------------------------------------------------------------- doors / windows
-// Every cabin has 2 doors and 6 windows. They are barriers: doors can be barred from
-// inside, windows are glazed and boarded up, and the skinwalker can smash any of them.
+// Every cabin has 2 doors and 6 windows downstairs, and 6 more windows upstairs. They are barriers: doors can be
+// barred from inside, windows are glazed and boarded up, and the skinwalker can smash any of them.
+// lv: the storey (0 or 1).
 // OPENINGS are in cabin-local space; n = outward normal.
 export const OPENINGS = [];
 export const DOOR_HP = 140;
 export const WINDOW_HP = 90;
 function opening(kind, axis, fixed, c, w, y0, y1, nx, nz) {
   const o = {
-    i: OPENINGS.length, kind, axis, w, y0, y1, nx, nz,
+    i: OPENINGS.length, kind, axis, w, y0, y1, nx, nz, lv: y0 >= STOREY ? 1 : 0,
     x: axis === 'x' ? c : fixed, z: axis === 'x' ? fixed : c,
     max: kind === 'door' ? DOOR_HP : WINDOW_HP,
   };
@@ -91,20 +101,21 @@ function opening(kind, axis, fixed, c, w, y0, y1, nx, nz) {
 }
 
 // Builds a wall out of boxes, leaving holes for doors / windows.
-function wall(out, axis, fixed, from, to, openings) {
-  const H = CABIN_H, T = WALL_T;
+// base: the floor it stands on (0 downstairs, STOREY upstairs).
+function wall(out, axis, fixed, from, to, openings, base = 0) {
+  const H = base + CABIN_H, T = WALL_T;
   let cur = from;
   const push = (a, b, y0, y1, extra) => {
     if (b - a < 0.01 || y1 - y0 < 0.01) return;
     const mid = (a + b) / 2, len = b - a;
-    const solid = y0 < 0.5;
+    const solid = y0 - base < 0.5;
     if (axis === 'x') out.push({ x: mid, z: fixed, w: len, d: T, y0, y1, mat: 'log', solid, ...extra });
     else out.push({ x: fixed, z: mid, w: T, d: len, y0, y1, mat: 'log', solid, ...extra });
   };
   for (const o of [...openings].sort((a, b) => a.c - b.c)) {
     const a = o.c - o.w / 2, b = o.c + o.w / 2;
-    push(cur, a, 0, H);
-    push(a, b, 0, o.y0, { op: o.op, sill: true }); // window sill: a skinwalker climbs over it once the window is gone
+    push(cur, a, base, H);
+    push(a, b, base, o.y0, { op: o.op, sill: true }); // window sill: a skinwalker climbs over it once the window is gone
     push(a, b, o.y1, H);
     if (o.y0 === 0) {
       // the door leaf itself: solid while barred and intact
@@ -114,7 +125,7 @@ function wall(out, axis, fixed, from, to, openings) {
     }
     cur = b;
   }
-  push(cur, to, 0, H);
+  push(cur, to, base, H);
 }
 
 function cabinParts() {
@@ -122,7 +133,7 @@ function cabinParts() {
   const W = CABIN_W, D = CABIN_D, H = CABIN_H, T = WALL_T;
   const box = (x, z, w, d, y0, y1, mat, solid = false) => P.push({ x, z, w, d, y0, y1, mat, solid });
   const fz = D / 2 - T / 2, bz = -D / 2 + T / 2, lx = -W / 2 + T / 2, rx = W / 2 - T / 2;
-  const win = (axis, fixed, c, nx, nz) => opening('window', axis, fixed, c, 2.2, 1.2, 2.6, nx, nz);
+  const win = (axis, fixed, c, nx, nz, base = 0) => opening('window', axis, fixed, c, 2.2, base + 1.2, base + 2.6, nx, nz);
 
   // floor + porch
   box(0, 0, W + 0.2, D + 0.2, -0.6, 0.04, 'floor');
@@ -132,14 +143,44 @@ function cabinParts() {
   wall(P, 'x', bz, -W / 2, W / 2, [win('x', bz, -6, 0, -1), win('x', bz, 6, 0, -1)]);
   wall(P, 'z', lx, -D / 2 + T, D / 2 - T, [win('z', lx, -3, -1, 0), opening('door', 'z', lx, 3, 2.2, 0, 2.9, -1, 0)]);
   wall(P, 'z', rx, -D / 2 + T, D / 2 - T, [win('z', rx, -3, 1, 0), win('z', rx, 3, 1, 0)]);
+  // the upper storey: its floor (with the stairwell left open), walls and windows
+  const U = STOREY, S = STAIRS;
+  const slab = (x0, x1, z0, z1) => P.push({ x: (x0 + x1) / 2, z: (z0 + z1) / 2, w: x1 - x0, d: z1 - z0, y0: H, y1: U, mat: 'floor', ceil: true });
+  slab(-W / 2 - 0.1, W / 2 + 0.1, S.z1, D / 2 + 0.1);
+  slab(-W / 2 - 0.1, W / 2 + 0.1, -D / 2 - 0.1, S.z0);
+  slab(-W / 2 - 0.1, S.x0, S.z0, S.z1);
+  slab(S.x1, W / 2 + 0.1, S.z0, S.z1);
+  wall(P, 'x', fz, -W / 2, W / 2, [win('x', fz, -6, 0, 1, U), win('x', fz, 6, 0, 1, U)], U);
+  wall(P, 'x', bz, -W / 2, W / 2, [win('x', bz, -6, 0, -1, U), win('x', bz, 6, 0, -1, U)], U);
+  wall(P, 'z', lx, -D / 2 + T, D / 2 - T, [win('z', lx, 1.5, -1, 0, U)], U);
+  wall(P, 'z', rx, -D / 2 + T, D / 2 - T, [win('z', rx, 1.5, 1, 0, U)], U);
+  // the stairs: steps to look at, one ramp to walk on
+  const steps = 14;
+  for (let i = 0; i < steps; i++) {
+    const a = S.x0 + ((S.x1 - S.x0) * i) / steps, b = S.x0 + ((S.x1 - S.x0) * (i + 1)) / steps;
+    box((a + b) / 2, (S.z0 + S.z1) / 2, b - a, S.z1 - S.z0, 0, (U * (i + 1)) / steps, 'wood');
+  }
+  P.push({ x: (S.x0 + S.x1) / 2, z: (S.z0 + S.z1) / 2, w: S.x1 - S.x0, d: S.z1 - S.z0, y0: 0, y1: U, mat: 'none', solid: true, ramp: true });
+  // railing round the stairwell upstairs, open at the top of the stairs
+  const rail = (x, z, w, d) => { box(x, z, w, d, U, U + 1.05, 'post', true); };
+  rail((S.x0 + S.x1) / 2, S.z1 + 0.05, S.x1 - S.x0, 0.12);
+  rail((S.x0 + S.x1) / 2, S.z0 - 0.05, S.x1 - S.x0, 0.12);
+  rail(S.x0 - 0.05, (S.z0 + S.z1) / 2, 0.12, S.z1 - S.z0 + 0.2);
+  // a bare room up there: two cots and some crates
+  for (const x of [-2.6, 2.6]) {
+    box(x, 5.4, 4.2, 2.0, U, U + 0.55, 'wood', true);
+    box(x, 5.4, 4.0, 1.8, U + 0.55, U + 0.72, 'cloth');
+  }
+  box(8.6, -1.2, 1.2, 1.2, U, U + 1.2, 'crate', true);
+  box(-8.6, -1.0, 1.0, 1.0, U, U + 1.0, 'crate', true);
   // corner posts
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(sx * W / 2, sz * D / 2, 0.8, 0.8, 0, H + 0.2, 'post', true);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(sx * W / 2, sz * D / 2, 0.8, 0.8, 0, CABIN_TOP + 0.2, 'post', true);
   // fireplace + chimney
   const hz = -D / 2 + T;
   box(0, hz + 0.6, 3.2, 1.2, 0, 1.7, 'stone', true);
   box(0, hz + 1.22, 1.6, 0.06, 0.25, 1.1, 'ember');
   box(0, hz + 0.7, 3.6, 1.4, 1.7, 1.9, 'wood');
-  box(0, hz + 0.4, 1.6, 1.0, 1.9, H + ROOF_RISE + 1.2, 'stone');
+  box(0, hz + 0.4, 1.6, 1.0, 1.9, CABIN_TOP + ROOF_RISE + 1.2, 'stone', true);
   // table + benches
   box(-4, 0.5, 3.2, 1.6, 0.8, 0.95, 'wood');
   box(-4, 0.5, 3.0, 1.4, 0, 0.8, 'none', true);
@@ -170,7 +211,8 @@ export const FIRE = { x: 0, y: 0.7, z: -CABIN_D / 2 + WALL_T + 1.4 };
 // where a coil of rope can hang: on the east wall, between the two side windows
 export const ROPE_HOOK = { x: CABIN_W / 2 - WALL_T - 0.12, y: 1.7, z: 0.4 };
 const CABIN_COLLIDERS = CABIN_PARTS.filter((p) => p.solid);
-const CABIN_BLINDS = CABIN_PARTS.filter((p) => p.door || p.mat === 'log' || p.mat === 'stone');
+const CABIN_BLINDS = CABIN_PARTS.filter((p) => p.door || p.mat === 'log' || p.mat === 'stone' || p.ceil);
+const STAIR_RAMP = CABIN_PARTS.find((p) => p.ramp);
 
 // live barrier state, one entry per cabin per opening (server is authoritative, clients mirror it)
 export const BARRIERS = CABINS.map(() => OPENINGS.map((o) => ({ hp: o.max, locked: false })));
@@ -227,7 +269,7 @@ export function openingInfo(ci, oi, off = 1.3) {
   const [x, z] = cabinToWorld(c, o.x, o.z);
   const [ox, oz] = cabinToWorld(c, o.x + o.nx * off, o.z + o.nz * off);
   const [ix, iz] = cabinToWorld(c, o.x - o.nx * off, o.z - o.nz * off);
-  return { x, z, y: c.y, ox, oz, ix, iz, o };
+  return { x, z, y: c.y + (o.lv ? STOREY : 0), ox, oz, ix, iz, o };
 }
 
 export function isInsideCabin(x, z) {
@@ -409,25 +451,45 @@ const STEP_OVER = 0.32;          // anything lower than this is stepped on, not 
 
 // ---------------------------------------------------------------- collision
 // Where feet end up: the ground, or the small stones lying on it.
-export function footing(x, z) {
+// What it stands on. y: where its feet are now, inside a cabin that picks the floor (or stair) it is on:
+// the highest one no more than a step above its feet. Without y it is always the ground floor.
+export function footing(x, z, y) {
   let up = 0;
   for (const p of around(pebbles, x, z)) {
     const d2 = ((x - p.x) ** 2 + (z - p.z) ** 2) / (p.r * p.r);
     if (d2 < 1) up = Math.max(up, p.up * (1 - d2 * d2));
   }
-  return height(x, z) + up;
+  const g = height(x, z) + up;
+  if (y === undefined) return g;
+  const ci = cabinAt(x, z, 0.3);
+  if (ci < 0) return g;
+  const c = CABINS[ci], [lx, lz] = toLocal(c, x, z), ly = y - c.y;
+  let best = g;
+  const consider = (h) => { if (h <= ly + 0.65 && c.y + h > best) best = c.y + h; };
+  if (!inStairs(lx, lz)) consider(STOREY);
+  else consider(stairRise(lx));
+  return best;
+}
+// which storey a body at height y is on, in the cabin around (x,z): 0 downstairs (or outside), 1 upstairs.
+export function storeyAt(x, z, y) {
+  const ci = cabinAt(x, z, 0.3);
+  return ci >= 0 && y - CABINS[ci].y > STOREY * 0.75 ? 1 : 0;
 }
 
 // Pushes a circle (x,z,r) out of cabin walls/furniture, tree trunks, rocks and bushes.
 // beast: skinwalkers can also clamber through smashed windows.
-export function collide(x, z, r, beast = false) {
+// y: where its feet are (cabins have two storeys); without it, the ground floor.
+export function collide(x, z, r, beast = false, y) {
   for (let pass = 0; pass < 2; pass++) {
     for (const c of CABINS) {
       const dx = x - c.x, dz = z - c.z;
       if (dx * dx + dz * dz > 26 * 26) continue;
       let lx = dx * c.cos - dz * c.sin, lz = dx * c.sin + dz * c.cos;
-      const bars = BARRIERS[c.i];
+      const bars = BARRIERS[c.i], ly = y === undefined ? 0 : y - c.y;
       for (const b of CABIN_COLLIDERS) {
+        // only what is at the height of its body: from a step above its feet to above its head
+        if (b.ramp) { if (ly + 0.65 >= stairRise(Math.min(lx, b.x + b.w / 2))) continue; }
+        else if (b.y1 <= ly + 0.3 || b.y0 >= ly + 1.6) continue;
         if (b.op !== undefined) {
           const st = bars[b.op];
           if (b.door && (!st.locked || st.hp <= 0)) continue;
@@ -482,12 +544,12 @@ const spotOf = (x, z, rot, [o, , s = 0]) => [x + Math.sin(rot) * o + Math.cos(ro
 
 // Moves a body out of everything solid. With turn, a bumped head also swings the body away from the
 // obstacle, so an animal steers around a tree instead of pushing against it. Returns [x, z, rot].
-export function collideBody(x, z, rot, plan, { beast = false, turn = false, passes = 2 } = {}) {
+export function collideBody(x, z, rot, plan, { beast = false, turn = false, passes = 2, y } = {}) {
   for (let pass = 0; pass < passes; pass++) {
     let moved = false;
     for (const spot of plan) {
       const [sx, sz] = spotOf(x, z, rot, spot);
-      const [cx, cz] = collide(sx, sz, spot[1], beast);
+      const [cx, cz] = collide(sx, sz, spot[1], beast, y);
       if (cx === sx && cz === sz) continue;
       moved = true;
       if (turn && spot[0] > 0.2) {

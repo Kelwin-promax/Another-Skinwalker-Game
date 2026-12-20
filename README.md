@@ -36,8 +36,12 @@ Hunters are stranded on an island with two big cabins. Each hunter has a sniper 
 - Every hunter has a wide flashlight that never runs out, and stamina is unlimited.
 - **Health regenerates** once you have gone 8 seconds without taking damage.
 - **Cabin sieges.** Doors can be **barred** from either side (`R`). When its prey is inside a cabin, the skinwalker walks around to the weakest way in and **smashes through doors and windows**: it rears up and slams the door, or reaches through the window and rips the boards off. Doors and windows show the damage as cracks, splinters, missing planks, shattered glass and boards hanging off one nail. Close to giving way, they shake on their own and the HUD flashes a warning. When a window breaks it climbs in, and a smashed door just lets it walk in. Shoot it (it runs off) and trap it (it's stunned) until dawn, when the island repairs every door and window. Bullets go through doors and boarded windows.
+- **Two storeys.** Both cabins have an upper floor, reached by the stairs at the back. Up there you are harder to reach, but it is also harder to get out and drive the skinwalker off with a shot.
+- **It looks in.** Before it breaks in, the skinwalker walks around the cabin and puts its face to the windows, and climbs the outside walls like a spider to look into the upper ones. If it sees you inside, it flies into a rage (the screen reads **IT SEES YOU**): it smashes every window it can reach, upstairs and down, faster and harder, to get in.
+- **The tape.** The whole hunt looks like a found VHS tape: grain, tracking lines, a REC counter, and a picture that tears when something is close. At nightfall an emergency broadcast cuts in, each dawn is a new tape, and every so often a frame flashes by that should not be there.
+- **What it looks like.** The original skinwalker wears a human skull gone wrong, with a deer's antlers forced out through the temples. Deer it turned keep the deer skull, and are noticeably smaller.
 - **One last life.** A turned hunter who gets killed comes back as a normal hunter, but only once. Die again and you're out: you watch the other hunters in third person (click to switch). If no hunters are left, the skinwalkers win.
-- **Chase music.** Procedural music (heartbeat kick, bass, stabs, tremolo strings) starts at night and gets faster and heavier as the skinwalker gets closer or breaks in. `M` toggles it.
+- **Chase music.** At night the calm opening of `public/audio/chase.mp3` loops, pitched down. When a skinwalker is after you (it has found you, it is close, it hurts you or breaks in), the track jumps to its hit and the disturbing second half loops until the chase is over. Its scream (`public/audio/scream.mp3`) is heard when it finds you and when it leaps. Until the files load, a procedural score and scream stand in. `M` toggles the music.
 
 ## Controls
 
@@ -88,7 +92,9 @@ public/js/surface.js  procedural textures, foliage, grass wind and the colour gr
 public/js/creatures.js deer, skinwalkers, claws, carcass remains, meat and rope
 public/js/shapes.js  smooth lofted shapes the creatures are sculpted from
 public/js/models.js  low-poly hunters, rifle, traps, cabins
-public/js/audio.js   synthesized WebAudio sound effects
+public/js/audio.js   WebAudio sound effects, chase music and scream
+public/js/vhs.js     the found-tape look: grain, tracking, REC counter, glitches, emergency broadcast
+public/audio/        chase.mp3 (chase music), scream.mp3 (skinwalker scream)
 ```
 
 Gameplay numbers (day length, misses before night, damage, skinwalker speed, how often it bites, poison and rope timings, infection length and more) are in the `CFG` block at the top of `server.js`.
