@@ -27,6 +27,10 @@ const CFG = {
   SKIN_REACH: 3.1,           // how close it has to get to claw at someone (its head alone is 2 m ahead of its feet)
   SKIN_FLEE_SPEED: 13,
   SKIN_DMG: 34,
+  // --- wardrobes: a hunter it did not see getting in is not found. It searches, gives up and goes away
+  SEARCH_TIME: 14,           // how long it hunts through the cabin for someone it lost
+  LEAVE_TIME: 25,            // then it walks away from that cabin for this long
+  RIP_TIME: 1.1,             // tearing the doors off a wardrobe it saw you get into
   // --- how it fights: three swipes, then it backs off and circles; from further out it leaps
   CLAW_WINDUP: 0.3,          // the arm goes up: get out of reach before it comes down
   CLAW_ARC: 1.05,            // radians either side of where it faces
@@ -150,8 +154,9 @@ function makeWalker(d, original) {
     stunUntil: 0, fleeUntil: 0, fleeFrom: null, attackCd: 0, teleportAt: 0, stuckT: 0, sidestepUntil: 0, sideDir: 1, growlAt: 0,
     bash: null, bashAt: 0, climb: null,
     atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
-    sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: 0, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
+    sawPlayerId: 0, sawUntil: 0, screamAt: 0, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
     v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0, hand: 0,
+    knows: new Set(), search: null, leave: null, rip: null, lastTargetId: 0, lastSeen: null,
     hunting: true, herdUntil: 0, feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
   });
 }
@@ -219,6 +224,8 @@ function turnToward(cur, target, maxStep) {
 
 // Hunters the AI cares about: alive, joined, and (for most purposes) not a skinwalker themselves.
 const isHunter = (p) => p.joined && p.alive && !p.isSkin;
+// can this skinwalker go after this hunter? Not one shut in a wardrobe, unless it saw them get in
+const huntable = (w, p, t) => isHunter(p) && t >= p.protectUntil && (!p.hidden || (w.knows && w.knows.has(p.id)));
 const isHumanShaped = (p) => p.joined && p.alive && p.form === 'human';
 
 function nearestPlayer(x, z, maxD = 1e9, filter = isHumanShaped) {
@@ -409,7 +416,7 @@ function keepApart() {
   for (const c of captives) list.push({ e: c, rot: c.rot, plan: W.BODIES.fallen, free: 0 });
   for (const c of carcasses.values()) list.push({ e: c, rot: c.rot, plan: c.cut ? W.BODIES.remains : W.BODIES.carcass, free: 0 });
   for (const p of players.values()) {
-    if (!p.joined || !p.alive || p.spectator) continue;
+    if (!p.joined || !p.alive || p.spectator || p.hidden) continue;
     list.push({ e: p, rot: p.yaw + Math.PI, plan: p.form === 'beast' ? beastPlan(p) : p.form === 'deer' ? W.BODIES.deer : W.BODIES.human, free: 0 });
   }
   for (let i = 0; i < movers; i++) for (let j = i + 1; j < list.length; j++) {
@@ -516,7 +523,7 @@ function resetMatch() {
     Object.assign(p, {
       x: s.x, y: s.y, z: s.z, hp: 100, alive: true, trappedUntil: 0, protectUntil: now() + CFG.SPAWN_PROTECT,
       form: 'human', stunUntil: 0, infected: false, isSkin: false, lastLife: false, spectator: false,
-      kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastHurt: 0, meat: 0, dosed: 0, rope: false, act: null,
+      kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastHurt: 0, meat: 0, dosed: 0, rope: false, act: null, hidden: null,
     });
     send(p.ws, { t: 'newMatch', spawn: s, bars: barView(), rope: ropeView(), ...phaseInfo() });
   }
@@ -578,8 +585,9 @@ function startNight(reason) {
     Object.assign(w, {
       x: d.x, y: d.y, z: d.z, rot: d.rot, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1, stuckT: 0,
       bash: null, climb: null, atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
-      sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: now() + 12 + rnd() * 18, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
+      sawPlayerId: 0, sawUntil: 0, screamAt: 0, cling: null, peek: null, peeked: new Map(), peekC: -1, peeksLeft: 0, rageUntil: 0, rageC: -1, smash: null,
       v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0,
+      knows: new Set(), search: null, leave: null, rip: null, lastTargetId: 0, lastSeen: null,
       hunting: reason !== 'time', herdUntil: now() + CFG.SKIN_TRANSFORM + CFG.HERD_TIME * (0.8 + rnd() * 0.4), feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
     });
     spots.push([w.sid, r2(w.x), r2(w.y), r2(w.z)]);
@@ -833,7 +841,7 @@ function peekTick(w, target, t) {
 function updateCling(w, dt, t) {
   const cl = w.cling, s = clingSpot(cl.c, cl.o), b = W.BARRIERS[cl.c][cl.o];
   Object.assign(w, { x: s.x, z: s.z, y: s.y, rot: s.rot, v: 0, strike: null });
-  const [target] = nearestPlayer(w.x, w.z, 1e9, (p) => isHunter(p) && t >= p.protectUntil);
+  const [target] = nearestPlayer(w.x, w.z, 1e9, (p) => huntable(w, p, t));
   const drop = () => {
     const [x, z] = W.cabinToWorld(W.CABINS[cl.c], W.OPENINGS[cl.o].x + W.OPENINGS[cl.o].nx * 2.2, W.OPENINGS[cl.o].z + W.OPENINGS[cl.o].nz * 2.2);
     Object.assign(w, { cling: null, peek: null, bash: null, x, z, y: W.footing(x, z) });
@@ -904,7 +912,7 @@ function tearRope(w, t) {
 }
 
 function walkerSeesPlayer(w, p) {
-  if (!p || !p.joined || !p.alive || p.isSkin) return false;
+  if (!p || !p.joined || !p.alive || p.isSkin || p.hidden) return false;
   const dx = p.x - w.x, dz = p.z - w.z;
   const dist = Math.hypot(dx, dz);
   if (dist > CFG.SKIN_SIGHT || W.sightBlocked(w.x, w.y + 1.8, w.z, p.x, p.y + 1.6, p.z)) return false;
@@ -920,19 +928,6 @@ function nearestDeer(w) {
     if (dist < bd) { bd = dist; best = d; }
   }
   return [best, bd];
-}
-
-const SKIN_PHRASES = [
-  'sinto seu cheiro',
-  'estou com muito fome fome fome',
-  'eu gosto quando eles correm',
-  'nao tem onde se esconder',
-  'essa ilha é minha',
-];
-
-function broadcastSkinPhrase(w, chase) {
-  const text = SKIN_PHRASES[Math.floor(rnd() * SKIN_PHRASES.length)];
-  broadcast({ t: 'skinPhrase', sid: w.sid, text, chase: chase ? 1 : 0, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
 }
 
 // Claws and leaps. Both show themselves first, and both can miss.
@@ -1080,12 +1075,20 @@ function updateWalker(w, dt, t) {
     gx = w.x + Math.sin(a) * 40; gz = w.z + Math.cos(a) * 40;
   } else {
     w.mode = 'hunt';
-    if (t >= w.phraseAt) {
-      broadcastSkinPhrase(w, false);
-      w.phraseAt = t + 16 + rnd() * 22;
-    }
-    const prey = (p) => isHunter(p) && t >= p.protectUntil;
+    const prey = (p) => huntable(w, p, t);
+    // the one it was after just vanished into a wardrobe, and it didn't see where: it goes looking
+    const lost = w.lastTargetId ? players.get(w.lastTargetId) : null;
+    if (lost && lost.hidden && !w.knows.has(lost.id) && !w.search && w.hunting && Math.hypot(lost.x - w.x, lost.z - w.z) < 70) startSearch(w, lost, t);
     [target, td] = nearestPlayer(w.x, w.z, 1e9, prey);
+    if (target) w.lastTargetId = target.id;
+    const spotted = target && walkerSeesPlayer(w, target);
+    if (spotted) { w.lastSeen = { id: target.id, x: target.x, z: target.z }; w.leave = null; }
+    if (w.search) {
+      const s = w.search, still = players.get(s.id);
+      if (spotted || !still || !still.hidden || w.knows.has(s.id)) endSearch(w, t, false);
+      else if (t > s.until) endSearch(w, t, true);
+    }
+    if (w.leave && t > w.leave.until) w.leave = null;
     if (!w.hunting) {
       // after a natural nightfall it goes for the herd, until it notices a hunter or has had enough of deer
       const seen = [...players.values()].find((p) => prey(p) && walkerSeesPlayer(w, p));
@@ -1108,16 +1111,41 @@ function updateWalker(w, dt, t) {
         broadcast({ t: 'bleat', x: r2(food.x), y: r2(food.y), z: r2(food.z) });
         killDeer(food, null);
       } else if (food) { gx = food.x; gz = food.z; speed = CFG.SKIN_SPEED * 1.25; } else speed = 1.5;
+    } else if (w.search) {
+      // creeping from room to room, stopping to listen
+      const s = w.search;
+      goalY = s.y; w.bash = null;
+      if (!s.inside && W.cabinAt(w.x, w.z) === s.c) { s.inside = true; s.until = t + CFG.SEARCH_TIME; }
+      if (Math.hypot(s.gx - w.x, s.gz - w.z) < 1.6 && Math.abs(w.y - s.y) < 1.5) {
+        if (!s.waitUntil) s.waitUntil = t + 0.8 + rnd() * 1.6;
+        else if (t > s.waitUntil) { [s.gx, s.gz] = searchSpot(s); s.waitUntil = 0; }
+      } else { gx = s.gx; gz = s.gz; speed = CFG.SKIN_SPEED * 0.42; }
+    } else if (w.leave && (!target || (!spotted && td > 25))) {
+      // it gave up on that cabin: it goes back out into the dark
+      const c = W.CABINS[w.leave.c], a = angleTo(c.x, c.z, w.x, w.z);
+      gx = c.x + Math.sin(a) * 70; gz = c.z + Math.cos(a) * 70; goalY = undefined;
+      speed = CFG.SKIN_SPEED * 0.6; w.bash = null;
     } else if (!target) {
       speed = 1.5;
       want = w.rot + (rnd() - 0.5) * 0.4;
       w.bash = null;
+    } else if (target.hidden) {
+      // it saw you get in there
+      const s = W.closetSpot(target.hidden.c, target.hidden.k, 1.3), d = Math.hypot(s.x - w.x, s.z - w.z);
+      goalY = s.y; w.bash = null;
+      if (d < 1.8 && Math.abs(w.y - s.y) < 1.5) {
+        w.rot = turnToward(w.rot, s.rot + Math.PI, 8 * dt); w.v = 0; w.mode = 'bash';
+        if (!w.rip) { w.rip = { until: t + CFG.RIP_TIME }; broadcast({ t: 'closetRip', c: target.hidden.c, k: target.hidden.k, sid: w.sid }); }
+        else if (t > w.rip.until) { w.rip = null; leaveCloset(target, true); w.attackCd = 0; }
+        return;
+      }
+      w.rip = null;
+      gx = s.x; gz = s.z; speed = CFG.SKIN_SPEED;
     } else {
       if (walkerSeesPlayer(w, target)) {
         // it screams when it finds someone, not again and again while it has them in sight
         if ((w.sawPlayerId !== target.id || t > w.sawUntil) && t > w.screamAt) {
-          w.screamAt = t + 8; w.phraseAt = t + 14 + rnd() * 16;
-          broadcastSkinPhrase(w, true);
+          w.screamAt = t + 8;
           broadcast({ t: 'skinSighting', sid: w.sid, id: target.id, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
         }
         w.sawPlayerId = target.id; w.sawUntil = t + 12;
@@ -1164,7 +1192,7 @@ function updateWalker(w, dt, t) {
   if (gx !== null) {
     const stairs = stairsStep(w, gx, gz, goalY);
     if (stairs) [gx, gz] = stairs;
-    const step = stairs ? null : (goalY !== undefined && target ? peekStep(w, target, t) || smashStep(w, t) : null) || siegeStep(w, gx, gz, goalY);
+    const step = stairs ? null : (goalY !== undefined && target && !target.hidden && !w.search ? peekStep(w, target, t) || smashStep(w, t) : null) || siegeStep(w, gx, gz, goalY);
     if (step && Math.hypot(W.CABINS[step.c].x - w.x, W.CABINS[step.c].z - w.z) < 18) {
       if (w.siegeC !== step.c) { w.siegeC = step.c; w.siegeT = 0; }
       w.siegeT += dt;
@@ -1353,7 +1381,7 @@ function damagePlayer(v, dmg, attacker, cause) {
   v.lastHurt = now();
   send(v.ws, { t: 'hurt', hp: Math.max(0, v.hp), cause, from: attacker ? [r2(attacker.x), r2(attacker.y), r2(attacker.z)] : null });
   if (v.hp <= 0) {
-    v.alive = false;
+    v.alive = false; v.hidden = null;
     dropCargo(v);
     v.deaths++;
     v.respawnAt = now() + CFG.PLAYER_RESPAWN;
@@ -1479,6 +1507,50 @@ function handleClaw(p) {
   if (bar) damageBarrier(bar[0], bar[1], CFG.BEAST_BASH_DMG, CFG.PROXY + p.id);
 }
 
+// ---- wardrobes
+const closetTaken = (ci, k) => [...players.values()].some((q) => q.hidden && q.hidden.c === ci && q.hidden.k === k);
+function handleHide(p, m) {
+  if (!isHunter(p) || p.form !== 'human' || p.hidden || p.act) return;
+  const ci = m.c | 0, k = m.k | 0;
+  if (!W.CABINS[ci] || !W.CLOSETS[k] || closetTaken(ci, k)) return;
+  const front = W.closetSpot(ci, k, 1.3);
+  if (Math.hypot(p.x - front.x, p.z - front.z) > 2.3 || Math.abs(p.y - front.y) > 1.5 || now() < p.trappedUntil) return;
+  // a skinwalker watching as you get in knows exactly where you are
+  if (cycle.phase === 'night') for (const w of walkers.values()) if (walkerSeesPlayer(w, p)) w.knows.add(p.id);
+  const s = W.closetSpot(ci, k, 0);
+  p.hidden = { c: ci, k };
+  p.x = s.x; p.z = s.z; p.y = s.y;
+  broadcast({ t: 'closet', c: ci, k, id: p.id, in: 1 });
+}
+function leaveCloset(p, torn = false) {
+  const { c, k } = p.hidden, s = W.closetSpot(c, k, 1.15);
+  p.hidden = null;
+  p.x = s.x; p.z = s.z; p.y = W.footing(s.x, s.z, s.y + 0.3);
+  broadcast({ t: 'closet', c, k, id: p.id, in: 0, torn: torn ? 1 : 0, x: r2(p.x), y: r2(p.y), z: r2(p.z), rot: r2(s.rot) });
+}
+// it lost the one it was after: it goes through the cabin looking, for a while
+function startSearch(w, p, t) {
+  const c = W.CABINS[p.hidden.c], from = w.lastSeen && w.lastSeen.id === p.id ? w.lastSeen : { x: c.x, z: c.z };
+  // the clock only starts once it is in the cabin
+  w.search = { id: p.id, c: p.hidden.c, y: p.y, gx: from.x, gz: from.z, until: t + 45, inside: false, waitUntil: 0 };
+  w.bash = null;
+  broadcast({ t: 'skinSearch', sid: w.sid, id: p.id, on: 1 });
+}
+function endSearch(w, t, gaveUp) {
+  broadcast({ t: 'skinSearch', sid: w.sid, id: w.search.id, on: 0, gone: gaveUp ? 1 : 0 });
+  if (gaveUp) { w.leave = { c: w.search.c, until: t + CFG.LEAVE_TIME }; w.lastTargetId = 0; }
+  w.search = null;
+}
+// somewhere on that floor of the cabin to look next
+function searchSpot(s) {
+  const c = W.CABINS[s.c];
+  for (let i = 0; i < 12; i++) {
+    const [x, z] = W.cabinToWorld(c, (rnd() - 0.5) * 16, (rnd() - 0.5) * 10);
+    if (Math.abs(W.footing(x, z, s.y + 0.3) - s.y) < 0.5 && Math.hypot(...W.collide(x, z, 0.8, true, s.y).map((v, j) => v - [x, z][j])) < 0.05) return [x, z];
+  }
+  return [c.x, c.z];
+}
+
 function handleLock(p, m) {
   const ci = m.c | 0, oi = m.o | 0, o = W.OPENINGS[oi];
   if (!p.alive || p.form !== 'human' || !o || o.kind !== 'door' || !W.BARRIERS[ci]) return;
@@ -1586,7 +1658,7 @@ wss.on('connection', (ws) => {
         p.moving = moved > 0.05;
         p.speed = p.speed * 0.6 + (moved / Math.max(0.02, tn - p.lastSt)) * 0.4;
         p.lastSt = tn;
-        p.x = x; p.y = y; p.z = z;
+        if (!p.hidden) { p.x = x; p.y = y; p.z = z; }
         p.yaw = Number(m.yw) || 0; p.pitch = Number(m.pt) || 0;
         const f = m.f | 0;
         p.crouch = !!(f & 2); p.flash = !!(f & 4); p.scoped = !!(f & 8);
@@ -1597,6 +1669,8 @@ wss.on('connection', (ws) => {
       case 'claw': handleClaw(p); break;
       case 'shift': handleShift(p); break;
       case 'lock': handleLock(p, m); break;
+      case 'hide': handleHide(p, m); break;
+      case 'unhide': if (p.hidden) leaveCloset(p); break;
       case 'use': handleUse(p, m); break;
       case 'unuse': if (p.act) stopUse(p); break;
       case 'chat': {
@@ -1682,6 +1756,7 @@ setInterval(() => {
       S.push([CFG.PROXY + p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw + Math.PI), t < p.stunUntil ? 2 : 0]);
       continue;
     }
+    if (p.hidden) continue;
     const flags = (p.alive ? 1 : 0) | (p.crouch ? 2 : 0) | (p.flash ? 4 : 0) | (p.scoped ? 8 : 0) | (t < p.trappedUntil ? 16 : 0);
     P.push([p.id, r2(p.x), r2(p.y), r2(p.z), r2(p.yaw), r2(p.pitch), flags]);
   }

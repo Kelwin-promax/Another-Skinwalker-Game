@@ -128,6 +128,21 @@ function wall(out, axis, fixed, from, to, openings, base = 0) {
   push(cur, to, base, H);
 }
 
+// Two wardrobes in every cabin, one on each floor, their doors facing into the room (nx, nz).
+// A hunter can get in, shut the slatted doors and watch the room through the gaps.
+// w: width along the wall, d: depth, h: height.
+export const CLOSETS = [
+  { x: CABIN_W / 2 - WALL_T - 0.5, z: 5.2, base: 0, nx: -1, nz: 0, w: 1.4, d: 1.0, h: 2.6 },
+  { x: -CABIN_W / 2 + WALL_T + 0.5, z: -4.6, base: STOREY, nx: 1, nz: 0, w: 1.4, d: 1.0, h: 2.6 },
+];
+// where a closet is in the world: inside it (off 0), or off its doors by `off` metres; rot faces out of it
+export function closetSpot(ci, k, off = 0) {
+  const c = CABINS[ci], cl = CLOSETS[k];
+  const [x, z] = cabinToWorld(c, cl.x + cl.nx * off, cl.z + cl.nz * off);
+  const [ox, oz] = cabinToWorld(c, cl.x + cl.nx, cl.z + cl.nz), [cx, cz] = cabinToWorld(c, cl.x, cl.z);
+  return { x, z, y: c.y + cl.base, rot: Math.atan2(ox - cx, oz - cz) };
+}
+
 function cabinParts() {
   const P = [];
   const W = CABIN_W, D = CABIN_D, H = CABIN_H, T = WALL_T;
@@ -173,6 +188,8 @@ function cabinParts() {
   }
   box(8.6, -1.2, 1.2, 1.2, U, U + 1.2, 'crate', true);
   box(-8.6, -1.0, 1.0, 1.0, U, U + 1.0, 'crate', true);
+  // the wardrobes: solid, and nothing can see into them (models.js draws them)
+  for (const [k, cl] of CLOSETS.entries()) P.push({ x: cl.x, z: cl.z, w: cl.nx ? cl.d : cl.w, d: cl.nx ? cl.w : cl.d, y0: cl.base, y1: cl.base + cl.h, mat: 'none', solid: true, closet: k });
   // corner posts
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(sx * W / 2, sz * D / 2, 0.8, 0.8, 0, CABIN_TOP + 0.2, 'post', true);
   // fireplace + chimney
@@ -211,7 +228,7 @@ export const FIRE = { x: 0, y: 0.7, z: -CABIN_D / 2 + WALL_T + 1.4 };
 // where a coil of rope can hang: on the east wall, between the two side windows
 export const ROPE_HOOK = { x: CABIN_W / 2 - WALL_T - 0.12, y: 1.7, z: 0.4 };
 const CABIN_COLLIDERS = CABIN_PARTS.filter((p) => p.solid);
-const CABIN_BLINDS = CABIN_PARTS.filter((p) => p.door || p.mat === 'log' || p.mat === 'stone' || p.ceil);
+const CABIN_BLINDS = CABIN_PARTS.filter((p) => p.door || p.mat === 'log' || p.mat === 'stone' || p.ceil || p.closet !== undefined);
 const STAIR_RAMP = CABIN_PARTS.find((p) => p.ramp);
 
 // live barrier state, one entry per cabin per opening (server is authoritative, clients mirror it)

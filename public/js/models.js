@@ -428,6 +428,41 @@ export function makeCabin(c) {
     g.add(m);
     solids.push(m);
   }
+  // the wardrobes: a dark box with two slatted doors that swing on their hinges
+  const closets = W.CLOSETS.map((cl) => {
+    const wg = new THREE.Group();
+    wg.position.set(cl.x, cl.base, cl.z);
+    wg.rotation.y = Math.atan2(cl.nx, cl.nz); // doors to +z
+    const wood = grain(0x3b2a1e, true), dark = grain(0x2a1d14, false), w = cl.w, d = cl.d, h = cl.h, t = 0.06;
+    for (const m of [
+      box(w, h, t, dark, 0, h / 2, -d / 2 + t / 2), box(t, h, d, wood, -w / 2 + t / 2, h / 2, 0), box(t, h, d, wood, w / 2 - t / 2, h / 2, 0),
+      box(w + 0.1, 0.1, d + 0.08, wood, 0, h + 0.05, 0), box(w, 0.12, d, wood, 0, 0.06, 0),
+      box(w * 0.86, 0.035, 0.035, mat(0x555048), 0, h - 0.3, 0), // the rail the coats used to hang from
+    ]) { wg.add(m); solids.push(m); }
+    const doors = [];
+    for (const s of [-1, 1]) {
+      // each leaf hangs from its outer edge
+      const pivot = new THREE.Group();
+      pivot.position.set(s * (w / 2 - 0.02), 0, d / 2 - 0.02);
+      const lw = w / 2 - 0.03, leaf = new THREE.Group();
+      leaf.position.x = -s * lw / 2;
+      leaf.add(box(lw, 0.1, 0.05, wood, 0, 0.17, 0), box(lw, 0.1, 0.05, wood, 0, h - 0.12, 0), box(lw, 0.1, 0.05, wood, 0, h * 0.5, 0));
+      leaf.add(box(0.08, h - 0.1, 0.05, wood, -lw / 2 + 0.04, h / 2, 0), box(0.08, h - 0.1, 0.05, wood, lw / 2 - 0.04, h / 2, 0));
+      // louvres: angled slats with gaps between them, to watch through
+      for (let y = 0.3; y < h - 0.2; y += 0.11) {
+        if (Math.abs(y - h * 0.5) < 0.08) continue;
+        const sl = box(lw - 0.14, 0.07, 0.012, dark, 0, y, 0);
+        sl.rotation.x = -0.6;
+        leaf.add(sl);
+      }
+      leaf.add(box(0.03, 0.12, 0.04, mat(0x6a6050), s * (lw / 2 - 0.08), h * 0.5, 0.05)); // the knob
+      pivot.add(leaf);
+      wg.add(pivot);
+      doors.push({ pivot, s, open: 0, to: 0 });
+    }
+    g.add(wg);
+    return { doors, until: 0 };
+  });
   const W2 = W.CABIN_W / 2, D2 = W.CABIN_D / 2;
   // roof
   const H = W.CABIN_TOP, R = W.ROOF_RISE, over = 0.9;
@@ -466,5 +501,5 @@ export function makeCabin(c) {
   const fl = new THREE.PointLight(0xff6a2a, 6, 11, 1.4);
   fl.position.set(W.FIRE.x, W.FIRE.y, W.FIRE.z);
   g.add(fl);
-  return { group: g, solids, fireLight: fl, lanternLight: ll };
+  return { group: g, solids, fireLight: fl, lanternLight: ll, closets };
 }

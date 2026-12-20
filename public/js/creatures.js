@@ -9,7 +9,7 @@ const FUR = { scale: [5, 5, 1.6], tint: 0.75, bump: 0.008 };
 const HIDE_MAT = surface(new THREE.MeshLambertMaterial({ vertexColors: true }), FUR);
 // dead skin stretched over bone: clammy, blotched, creased along the limbs
 const GAUNT = { scale: [2.2, 0.8, 2.2], tint: 1.15, bump: 0.022 };
-const GAUNT_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0 }), GAUNT);
+const GAUNT_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0 }), GAUNT);
 const WET_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.05 });
 const CLOTH_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
 const LACED_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, emissive: 0x2c4a08, emissiveIntensity: 0.6 });
@@ -324,8 +324,8 @@ export function makeRopeCoil() {
 // arms that nearly drag on the ground, a torn hide over its back and eyes that glow. Nothing on it
 // is straight: the spine is a hook, the ribs are hoops, the antlers and claws all curl.
 const S = {
-  skin: 0x5d5850, shade: 0x27231f, sinew: 0x1d1613, bone: 0x9b917c, old: 0x6f6653, flesh: 0x4c1512, gore: 0x260807, hide: 0x2f231a, hide2: 0x1a130e,
-  antler: 0x241c16, tip: 0x75684f, claw: 0x0c0a09, tooth: 0xb8ab8c, pit: 0x060404,
+  skin: 0x5d5850, shade: 0x27231f, sinew: 0x1d1613, bone: 0x6b6150, old: 0x463d31, flesh: 0x4c1512, gore: 0x260807, hide: 0x2f231a, hide2: 0x1a130e,
+  antler: 0x241c16, tip: 0x544a3a, claw: 0x0c0a09, tooth: 0x857659, pit: 0x060404,
 };
 // hanging limbs: ry is depth, shaded on the back
 const LIMB = { up: [0, 0, 1], edge: [0, 0.9] };
@@ -851,7 +851,7 @@ export function makeSkinwalker(turned = false) {
   neck.add(p('neck', walkerNeck));
   neck.add(part('sw-necktears', walkerNeckTears, WET_MAT));
   const head = joint(neck, 0, 0.42, 0.02);
-  head.scale.setScalar(turned ? 0.95 : 1.4); // the deer skull on a turned one stays deer-sized; the man's skull is swollen
+  head.scale.setScalar(turned ? 0.95 : 1.08); // in proportion to the body, the man's skull only a little swollen
   head.add(turned ? p('skull', walkerSkull) : p('hskull', walkerHumanSkull));
   const eyes = [];
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xc8c3ad, fog: false, toneMapped: false });
@@ -863,7 +863,7 @@ export function makeSkinwalker(turned = false) {
     head.add(eye);
     const glow = new THREE.Sprite(glowMat);
     if (turned) glow.position.set(s * 0.15, 0.108, 0.22); else glow.position.set(s * 0.075, 0.105 - (s < 0 ? 0.022 : 0), 0.2);
-    glow.scale.setScalar(turned ? 0.4 : 0.32);
+    glow.scale.setScalar(turned ? 0.4 : 0.38);
     head.add(glow);
     eyes.push(glow);
   }

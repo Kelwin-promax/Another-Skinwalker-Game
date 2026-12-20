@@ -201,6 +201,7 @@ let act = null;                                 // hold-to-use action in progres
 let nightF = 0, clockT = 0, damageA = 0, fearA = 0, nextBeat = 0, rangeT = 0, scopeDownT = 0;
 const vhs = new Vhs(LIGHTWEIGHT);
 let tapeNo = 1;
+const searchingMe = new Set(); // skinwalkers going through the cabin looking for this hunter, hidden in a wardrobe
 let musicI = 0, sightedMeT = -99, chaseUntil = -99, lastBashNear = -99, lastHurtT = -99, gameOverT = 0, matchOver = false;
 const roster = new Map();
 const remotes = new Map();
@@ -521,22 +522,22 @@ function twoBone(by, bz, ty, tz, l1, l2, sign) {
   return [base + sign * a1, base + sign * (a1 - a2)];
 }
 // where a foot is at a point of its stride: planted and sliding back, or lifted and swung forward
-function stride(p, z0, z1, lift) {
-  const DUTY = 0.42, u = (((p % 6.2832) + 6.2832) % 6.2832) / 6.2832;
+function stride(p, z0, z1, lift, DUTY = 0.42) {
+  const u = (((p % 6.2832) + 6.2832) % 6.2832) / 6.2832;
   if (u < DUTY) { const k = u / DUTY; return [0, z0 + (z1 - z0) * k, true, k]; }
   const k = (u - DUTY) / (1 - DUTY);
   return [Math.sin(k * Math.PI) * lift, z1 + (z0 - z1) * k * k * (3 - 2 * k), false, k];
 }
 // Low, head thrust out between its shoulders, jaw hanging open, the long arms clawing far ahead and
 // dragging it on while the legs drive behind. sc: the model's scale.
-function gallopPose(ph, sc) {
-  const rootY = -0.72 + 0.25 * Math.max(0, Math.cos(ph - 0.5)), ground = -rootY / sc;
+function gallopPose(ph) {
+  const rootY = -0.72 + 0.25 * Math.max(0, Math.cos(ph - 0.5)), ground = -rootY / Creatures.SKIN_SCALE;
   const torsoX = 1.42 + 0.14 * Math.sin(ph);
   const sy = 1.83 + 1.15 * Math.cos(torsoX) - 0.02 * Math.sin(torsoX), sz = 1.15 * Math.sin(torsoX) + 0.02 * Math.cos(torsoX);
   const arm = [], leg = [];
   for (let i = 0; i < 2; i++) {
     // a hand lands far out in front with the claws spread, rakes back under the chest, then curls up on the way forward
-    const [hy, hz, down, k] = stride(ph + 2.83 + i * 0.35, sz + 2.1, sz + 0.4, 0.3);
+    const [hy, hz, down, k] = stride(ph + 2.83 + i * 0.35, sz + 2.15, sz + 0.25, 0.3);
     const dir = down ? -0.5 + k : 1;
     const [a1, a2] = twoBone(sy, sz, ground + hy + 0.62 * Math.cos(dir), hz + 0.62 * Math.sin(dir), 0.95, 0.95, 1);
     arm.push([a1 - torsoX, a2 - a1, down ? 0.5 : 1, dir - a2]);
@@ -547,6 +548,43 @@ function gallopPose(ph, sc) {
     leg.push([l1, l2 - l1, hoof - l2]);
   }
   return { rootY, torsoX, neckX: 0.05 + 0.08 * Math.sin(ph), arm, leg };
+}
+// How far a planted hand or hoof slides back in one stride, in the skeleton's units, and how much of
+// the stride it is down for. The phase is advanced so that it slides back exactly as fast as the body
+// moves on: nothing skates, nothing floats.
+const GAIT = { walk: { duty: 0.6 }, crawl: { stride: 1.2, duty: 0.62 } };
+const walkStride = (v) => clamp(0.3 + v * 0.13, 0.3, 1.4);
+const gaitRate = (v, strideLen, duty, sc) => (Math.PI * 2 * v * duty) / (strideLen * sc);
+// On two legs: each hoof is put down ahead, carried back under the hips at the speed of the ground going by,
+// and swung forward again. Standing still it settles back into its stance. drop: how far the hips sink (stooping).
+function walkLegs(ph, v, drop = 0) {
+  const S = walkStride(v), k = clamp(v / 1.2, 0, 1), ground = drop / Creatures.SKIN_SCALE, leg = [];
+  for (let i = 0; i < 2; i++) {
+    const [fy, fz, planted] = stride(ph + i * Math.PI, S / 2 + 0.08, -S / 2 + 0.08, 0.1 + S * 0.2, GAIT.walk.duty);
+    const hoof = planted ? -0.15 : 0.45 * k - 0.15 * (1 - k);
+    const [l1, l2] = twoBone(1.78, 0, ground + fy * k + 0.64 * Math.cos(hoof), 0.08 + (fz - 0.08) * k + 0.64 * Math.sin(hoof), 0.74, 0.72, -1);
+    leg.push([l1, l2 - l1, hoof - l2]);
+  }
+  return leg;
+}
+// Low and slow, belly a hand's width off the floor: a hand reaches out and is put down flat, the opposite
+// hoof follows it, the shoulder blades roll under the skin.
+function crawlPose(ph, v) {
+  const k = clamp(v / 1.0, 0, 1), S = GAIT.crawl.stride, D = GAIT.crawl.duty;
+  const rootY = -0.84 + 0.03 * Math.sin(ph * 2) * k, ground = -rootY / Creatures.SKIN_SCALE, torsoX = 1.58 + 0.05 * Math.sin(ph * 2) * k;
+  const sy = 1.83 + 1.15 * Math.cos(torsoX) - 0.02 * Math.sin(torsoX), sz = 1.15 * Math.sin(torsoX) + 0.02 * Math.cos(torsoX);
+  const arm = [], leg = [], hc = sz + 0.85;
+  for (let i = 0; i < 2; i++) {
+    const [hy, hz, down, kk] = stride(ph + (1 - i) * Math.PI + 0.45, hc + S / 2, hc - S / 2, 0.24, D);
+    const dir = down ? -0.35 + kk * 0.6 : 0.9 * k;
+    const [a1, a2] = twoBone(sy, sz, ground + hy * k + 0.62 * Math.cos(dir), hc + (hz - hc) * k + 0.62 * Math.sin(dir), 0.95, 0.95, 1);
+    arm.push([a1 - torsoX, a2 - a1, down ? 0.35 : 0.9, dir - a2]);
+    const [fy, fz, planted] = stride(ph + i * Math.PI, -0.1 + S / 2, -0.1 - S / 2, 0.3, D);
+    const hoof = planted ? -0.3 : 0.35;
+    const [l1, l2] = twoBone(1.78, 0, ground + fy * k + 0.64 * Math.cos(hoof), -0.1 + (fz + 0.1) * k + 0.64 * Math.sin(hoof), 0.74, 0.72, -1);
+    leg.push([l1, l2 - l1, hoof - l2]);
+  }
+  return { rootY, torsoX, arm, leg };
 }
 
 // Where did the hands and hooves really end up? Anything that went into a slope, a trunk or a wall gets
@@ -597,36 +635,68 @@ function animateSkin(e, dt, speed) {
   e.pace = (e.pace ?? 0) + (speed - (e.pace ?? 0)) * Math.min(1, dt * 6);
   e.gallop = mode < 2 && !claw && !pounce && e.pace > (e.gallop ? 7.6 : 8.5);
   if (W.cramped(e.x, e.z)) e.lowT = clockT + 0.8;
-  const cramped = clockT < (e.lowT ?? 0), low = cramped || e.gallop;
+  // Inside a cabin it isn't kept to the floor: it stalks through stooped on two legs, or goes along a wall
+  // like a spider, or crawls; every few seconds it changes its mind.
+  const indoors = W.isInsideCabin(e.x, e.z) && mode < 2;
+  if (!indoors) e.istyle = null;
+  else if (!e.istyle || clockT > e.istyleT) { const r = Math.random(); e.istyle = r < 0.45 ? 'stoop' : r < 0.82 ? 'wall' : 'crawl'; e.istyleT = clockT + 5 + Math.random() * 7; }
+  const stoop = indoors && e.istyle === 'stoop' && !e.gallop;
+  const cramped = clockT < (e.lowT ?? 0) && !stoop, low = cramped || e.gallop;
+  // the gait clocks: each runs at the rate that keeps its planted feet still on the ground
+  const fullSc = Creatures.SKIN_SCALE * (m.turned ? Creatures.TURNED_SCALE : 1);
+  e.wph = (e.wph ?? 0) + gaitRate(speed, walkStride(speed), GAIT.walk.duty, fullSc) * dt;
+  e.cph = (e.cph ?? 0) + gaitRate(speed, GAIT.crawl.stride, GAIT.crawl.duty, fullSc) * dt;
+  e.gph = (e.gph ?? 0) + gaitRate(speed, 1.9, 0.42, fullSc) * dt;
+  // along a wall: which one, and is it going along it rather than at it
+  let wallT = 0;
+  if (indoors && e.istyle === 'wall' && mode === 0 && !claw && !pounce && !e.gallop && speed > 0.4) {
+    const ci = W.cabinAt(e.x, e.z), c = W.CABINS[ci], [lx, lz] = W.toLocal(c, e.x, e.z);
+    const [ax, az] = W.toLocal(c, e.x + Math.sin(e.rot), e.z + Math.cos(e.rot)), hdx = ax - lx, hdz = az - lz;
+    const dX = W.CABIN_W / 2 - W.WALL_T - Math.abs(lx), dZ = W.CABIN_D / 2 - W.WALL_T - Math.abs(lz);
+    const alongX = dX < dZ, d = alongX ? dX : dZ, along = alongX ? Math.abs(hdx) < 0.45 : Math.abs(hdz) < 0.45;
+    const stairs = lz < -2.6 && lx > -3.4 && lx < 5.4; // nothing to hold on to behind the staircase
+    if (d < 3.4 && along && !stairs) {
+      const [wx, wz] = W.cabinToWorld(c, lx + (alongX ? Math.sign(lx) : 0), lz + (alongX ? 0 : Math.sign(lz)));
+      e.iwN = [wx - e.x, wz - e.z]; e.iwD = d; wallT = 1;
+    }
+  }
+  e.iw = (e.iw ?? 0) + (wallT - (e.iw ?? 0)) * Math.min(1, dt * (wallT ? 2.5 : 5));
   let rootZ = 0, neckY = 0, neckZ = 0, headY = 0, pin = 0.12;
   let arm = [
-    [-0.25 - reach[0] + Math.sin(organicPhase) * 0.6 * amp * (0.3 + hand[0] * 0.7) + shoulderSway, -0.35 - reach[0] * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
-    [-0.25 - reach[1] - Math.sin(organicPhase) * 0.6 * amp * (0.3 + hand[1] * 0.7) - shoulderSway, -0.35 - reach[1] * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
+    [-0.25 - reach[0] + Math.sin(e.wph) * 0.6 * amp * (0.3 + hand[0] * 0.7) + shoulderSway, -0.35 - reach[0] * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
+    [-0.25 - reach[1] - Math.sin(e.wph) * 0.6 * amp * (0.3 + hand[1] * 0.7) - shoulderSway, -0.35 - reach[1] * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
   ];
+  // the body dips a little as each hoof takes its weight; stooping indoors it sinks into its knees
+  rootY = (speed > 3 ? -Math.abs(Math.cos(e.wph)) * 0.07 * amp : 0) - (stoop ? 0.32 : 0);
+  const step = 0.8 + speed * 0.08; // on a steep slope it rides higher, so the uphill leg has room; the legs reach down for it
+  rootY += clamp((Math.max(W.height(e.x + sinR * step, e.z + cosR * step), W.height(e.x - sinR * 0.8, e.z - cosR * 0.8)) - e.y) * 0.45, 0, 0.6);
+  const steps = walkLegs(e.wph, speed, -rootY);
   let leg = [0, 1].map((i) => {
     // its hands almost drag on the ground: going uphill it has to lift them
     const gx = e.x + cosR * m.arms[i].s * 0.75, gz = e.z - sinR * m.arms[i].s * 0.75;
     const rise = Math.min(2, Math.max(0, W.height(gx + sinR * 1.3, gz + cosR * 1.3), W.height(gx + sinR * 2.5, gz + cosR * 2.5)) - e.y);
     if (rise > 0) { arm[i][0] -= rise * 0.2; arm[i][1] -= rise * 0.6; }
     arm[i][0] += (1 - hand[i]) * 0.4; // something in the way: they trail behind instead
-    const ph = organicPhase + i * Math.PI;
-    return [-0.6 + Math.sin(ph) * 0.6 * amp + hipSway * (i ? -1 : 1), 1.3 + Math.max(0, -Math.cos(ph)) * 0.8 * amp, -0.85 - Math.max(0, Math.sin(ph)) * 0.35 * amp];
+    return steps[i];
   });
-  if (speed > 7) rootY = Math.abs(Math.sin(g)) * 0.15;
-  const step = 0.8 + speed * 0.08; // on a steep slope it rides higher, so the uphill leg has room
-  rootY += clamp((Math.max(W.height(e.x + sinR * step, e.z + cosR * step), W.height(e.x - sinR * 0.8, e.z - cosR * 0.8)) - e.y) * 0.45, 0, 0.6);
   if (low) {
     // the antlers lie flat along its back, the skull juts out between its arms
     torsoX = 1.65; neckX = -1.29; headX = -1.1 + Math.sin(t * 1.1) * 0.06; headZ *= 0.35; rootY = -0.81; rootZ = -1.6;
-    arm = [crawlArm(g, amp, hand[0]), crawlArm(g + Math.PI, amp, hand[1])];
-    leg = [crawlLeg(g + Math.PI, amp), crawlLeg(g, amp)];
+    const C = crawlPose(e.cph, speed);
+    ({ arm, leg } = C); rootY = C.rootY; torsoX = C.torsoX;
+    // no room ahead: the hands come in close
+    for (let i = 0; i < 2; i++) if (hand[i] < 1) { arm[i][0] += (1 - hand[i]) * 0.5; arm[i][1] -= (1 - hand[i]) * 0.5; }
     if (e.gallop) {
-      const ph = g * 0.85, G = gallopPose(ph, Creatures.SKIN_SCALE * (m.turned ? Creatures.TURNED_SCALE : 1));
+      const ph = e.gph, G = gallopPose(ph);
       ({ torsoX, neckX, arm, leg } = G);
       rootY = G.rootY; rootZ = -1.3; headX = -1.08 + Math.sin(ph) * 0.06; headZ = twitch * 0.4; jawX = 0.6 + Math.sin(ph * 2) * 0.12; pin = 0.2;
       // no room for the arms out in front: they fold back in
       for (let i = 0; i < 2; i++) if (hand[i] < 1) { arm[i][0] += (1 - hand[i]) * 1.2; arm[i][1] -= (1 - hand[i]) * 0.8; }
     }
+  } else if (stoop && !claw) {
+    // through a room on two legs, bent under the ceiling, the skull low and swinging from side to side
+    torsoX = 1.0 + Math.sin(e.wph * 2) * 0.03 * amp; neckX = -0.85; headX = -0.25; headZ = Math.sin(t * 0.9 + e.sid) * 0.35 + twitch * 0.4;
+    for (let i = 0; i < 2; i++) { arm[i][0] -= 0.35; arm[i][2] = 0.5; }
   } else if (mode === 0 && speed < 1) {
     // standing over something: slow, uneven breaths
     const b = Math.sin(t * 1.9 + e.sid) * 0.5 + Math.sin(t * 3.1) * 0.2;
@@ -798,8 +868,14 @@ function animateSkin(e, dt, speed) {
     if (!low && !claw && Math.hypot(dx, dz) < 35) headY = clamp(wrapAngle(Math.atan2(dx, dz) - e.rot), -1, 1) * 0.75;
   }
   e.wasRot = e.rot;
-  const fast = mode === 3 || e.gallop ? 22 : claw || pounce === 2 ? 26 : 12;
-  rx(m.torso, torsoX, fast);
+  const fast = mode === 3 || e.gallop ? 22 : claw || pounce === 2 ? 26 : mode < 2 && !e.cling && !e.peek ? 20 : 12;
+  // walking, crawling, galloping: the limbs follow the planted-foot solution without lag (any lag is a skid),
+  // except for a moment when it changes from one gait to another
+  const gaitNow = e.gallop ? 2 : low ? 1 : 0;
+  if (gaitNow !== e.gaitWas) { e.gaitWas = gaitNow; e.gaitT = clockT; }
+  const stepping = mode < 2 && !claw && !pounce && !e.cling && !e.peek && !(e.iw > 0.05) && clockT - (e.gaitT ?? -9) > 0.35;
+  const limb = stepping ? 60 : fast;
+  rx(m.torso, torsoX, limb);
   rx(m.neck, neckX, fast);
   rx(m.head, headX, fast);
   m.head.rotation.z += (headZ - m.head.rotation.z) * Math.min(1, dt * 18);
@@ -807,7 +883,7 @@ function animateSkin(e, dt, speed) {
   m.neck.rotation.y += (neckY - m.neck.rotation.y) * Math.min(1, dt * 8);
   m.neck.rotation.z += (neckZ - m.neck.rotation.z) * Math.min(1, dt * 8);
   rx(m.jaw, jawX, 16);
-  const fall = Math.min(1, dt * (mode >= DOWN ? 4 : mode === 4 ? 24 : e.gallop ? 18 : 10)), sc = m.turned ? Creatures.TURNED_SCALE : 1;
+  const fall = stepping ? 1 : Math.min(1, dt * (mode >= DOWN ? 4 : mode === 4 ? 24 : e.gallop ? 18 : 10)), sc = m.turned ? Creatures.TURNED_SCALE : 1;
   rootX *= sc; rootY *= sc; rootZ *= sc;
   // bullets have to hit it where it is: lying on its side, on all fours or upright
   const [hx, hy, hz, ...size] = mode >= DOWN ? [-0.3, 0.65, 0.1, 3.8, 0.4, 2] : low || mode === 3 || mode === 4 ? [0, 1.3, 0, 1.35, 0.73, 3.3] : [0, 2.15, 0.6, 1.2, 1.4, 1.7];
@@ -817,17 +893,17 @@ function animateSkin(e, dt, speed) {
   m.root.position.x += (rootX - m.root.position.x) * fall;
   m.root.position.z += (rootZ - m.root.position.z) * fall;
   m.root.rotation.z += (roll - m.root.rotation.z) * fall;
-  if (mode < 3 && !(e.wall > 0.3)) groundLimbs(e, dt, speed, arm, leg);
+  if (mode < 3 && !(e.wall > 0.3) && !(e.iw > 0.3)) groundLimbs(e, dt, speed, arm, leg);
   for (let i = 0; i < 2; i++) {
     const A = m.arms[i], L = m.legs[i];
     A.sh.rotation.z += (A.s * pin - A.sh.rotation.z) * fall;
-    rx(A.sh, arm[i][0], fast);
-    rx(A.elbow, arm[i][1], fast);
-    rx(A.wrist, arm[i][3] ?? 0, fast);
+    rx(A.sh, arm[i][0], limb);
+    rx(A.elbow, arm[i][1], limb);
+    rx(A.wrist, arm[i][3] ?? 0, limb);
     for (const [j, f] of A.fingers.entries()) rx(f, -0.3 - arm[i][2] - Math.sin(t * 7 + j) * 0.08, 14);
-    rx(L.hip, leg[i][0], fast);
-    rx(L.knee, leg[i][1], fast);
-    rx(L.ankle, leg[i][2], fast);
+    rx(L.hip, leg[i][0], limb);
+    rx(L.knee, leg[i][1], limb);
+    rx(L.ankle, leg[i][2], limb);
   }
   for (const [i, tg] of m.tatters.entries()) {
     tg.rotation.x = Math.sin(t * 2.2 + i * 1.3) * 0.18 + Math.min(0.9, speed * 0.08);
@@ -1011,11 +1087,24 @@ function updateEntities(dt) {
     e.lean = (e.lean ?? 0) + (lean - (e.lean ?? 0)) * k;
     // turned up on end its feet are where the server puts it: slide it in against the logs, its skull up to the window
     const wf = (e.wall ?? 0) * 1.15, wu = (e.wall ?? 0) * 1.2;
-    m.group.position.set(e.x + Math.sin(e.rot) * wf, e.y + e.lift + wu, e.z + Math.cos(e.rot) * wf);
-    m.group.rotation.set(e.tilt, e.rot, e.lean, 'YXZ');
+    let ix = 0, iy = 0, iz = 0, iroll = 0;
+    if ((e.iw ?? 0) > 0.001 && e.iwN) {
+      const n = e.iwN, side = Math.sign(n[0] * Math.cos(e.rot) - n[1] * Math.sin(e.rot)) || 1;
+      ix = n[0] * e.iwD * e.iw; iz = n[1] * e.iwD * e.iw; iy = 1.5 * e.iw; iroll = side * Math.PI / 2 * e.iw;
+    }
+    m.group.position.set(e.x + Math.sin(e.rot) * wf + ix, e.y + e.lift + wu + iy, e.z + Math.cos(e.rot) * wf + iz);
+    m.group.rotation.set(e.tilt, e.rot, e.lean + iroll, 'YXZ');
     animateSkin(e, dt, speed);
   }
   for (const list of bars) for (const b of list) b.update(dt, clockT);
+  // wardrobe doors: they swing open when someone gets in or out, and judder while something tears at them
+  for (const cb of world.cabins) for (const cl of cb.closets) {
+    const open = clockT < cl.until ? (cl.wide ?? 1) : 0, shake = clockT < (cl.rattle ?? 0);
+    for (const d of cl.doors) {
+      d.open += (open - d.open) * Math.min(1, dt * 8);
+      d.pivot.rotation.y = d.s * (d.open + (shake ? Math.abs(Math.sin(clockT * 47 + d.s)) * 0.14 : 0));
+    }
+  }
 }
 
 // ------------------------------------------------------------------ barriers
@@ -1059,8 +1148,25 @@ function nearestBarrier(maxD, doorsOnly) {
   }
   return best;
 }
+// the wardrobe in front of the player, if there is one
+function nearestCloset(maxD = 1.9) {
+  let best = null, bd = maxD;
+  for (const c of W.CABINS) {
+    if (Math.hypot(c.x - me.pos.x, c.z - me.pos.z) > 20) continue;
+    for (let k = 0; k < W.CLOSETS.length; k++) {
+      const s = W.closetSpot(c.i, k, 1.2);
+      if (Math.abs(s.y - me.pos.y) > 1.5) continue;
+      const d = Math.hypot(s.x - me.pos.x, s.z - me.pos.z);
+      if (d < bd) { bd = d; best = { c: c.i, k, d }; }
+    }
+  }
+  return best;
+}
 function toggleLock() {
   if (!me.alive || me.form !== 'human') return;
+  if (me.hidden) { send({ t: 'unhide' }); return; }
+  const cl = nearestCloset();
+  if (cl) { const b = nearestBarrier(2.4, true); if (!b || b.d > cl.d) { send({ t: 'hide', c: cl.c, k: cl.k }); return; } }
   const b = nearestBarrier(2.4, true);
   if (b && W.BARRIERS[b.ci][b.oi].hp > 0) send({ t: 'lock', c: b.ci, o: b.oi });
 }
@@ -1292,7 +1398,7 @@ function onMsg(m) {
       break;
     }
     case 'day':
-      phase.night = false; phase.left = m.left; phase.misses = 0;
+      phase.night = false; phase.left = m.left; phase.misses = 0; searchingMe.clear();
       if (matchOver) break;
       if (joined) { tapeNo++; vhs.title(`TAPE ${String(tapeNo).padStart(2, '0')}`, 'RECOVERED FROM THE NORTH CABIN', 2.2); sfx.tapeStatic(0.9); }
       if (me.isSkin) showCenter('DAWN', 'You look human again. [Q] to take a deer\'s shape.', '#ffe7a8', 5);
@@ -1380,11 +1486,39 @@ function onMsg(m) {
       if (e) sfx.growl([e.x, e.y + 2, e.z]);
       break;
     }
-    case 'skinPhrase': {
-      const pos = m.x !== undefined ? [m.x, m.y + 2.2, m.z] : null;
-      sfx.skinPhrase(m.text, pos);
+    case 'closet': {
+      const doors = world.cabins[m.c]?.closets[m.k];
+      if (doors) { doors.until = clockT + (m.torn ? 4 : 0.7); doors.wide = m.torn ? 1.9 : 1.1; }
+      const s = W.closetSpot(m.c, m.k, 0);
+      sfx.ropeCreak([s.x, s.y + 1.2, s.z]);
+      if (m.id !== me.id) break;
+      if (m.in) {
+        const inner = W.closetSpot(m.c, m.k, 0.3);
+        me.hidden = { c: m.c, k: m.k, yaw: inner.rot + Math.PI, spot: { x: inner.x, y: inner.y, z: inner.z } };
+        me.yaw = me.hidden.yaw; me.pitch = 0;
+      } else {
+        me.hidden = null; searchingMe.clear();
+        me.pos.set(m.x, m.y, m.z); me.yaw = m.rot + Math.PI;
+        if (m.torn) { me.shake = 1; sfx.woodBreak([m.x, m.y + 1.2, m.z], 1.2); vhs.glitch(1.6); showCenter('IT FOUND YOU', '', '#ff4a3a', 2); }
+      }
       break;
     }
+    case 'closetRip': {
+      const doors = world.cabins[m.c]?.closets[m.k];
+      if (doors) { doors.until = clockT + 1.2; doors.rattle = clockT + 1.2; doors.wide = 0.25; }
+      const s = W.closetSpot(m.c, m.k, 0);
+      sfx.bash([s.x, s.y + 1.4, s.z], 'door', 0.8, false);
+      if (me.hidden && me.hidden.c === m.c && me.hidden.k === m.k) { me.shake = 0.8; vhs.glitch(1.2); }
+      break;
+    }
+    case 'skinSearch':
+      if (m.id !== me.id) break;
+      if (m.on) searchingMe.add(m.sid);
+      else {
+        searchingMe.delete(m.sid);
+        if (m.gone && !searchingMe.size) { chaseUntil = -99; addFeed('<span style="color:#9a9a9a">It gave up. You hear it going away.</span>'); }
+      }
+      break;
     case 'skinSighting':
       if (m.id === me.id) sightedMeT = clockT;
       sfx.agonizingSighting(m.x !== undefined ? [m.x, m.y + 2.4, m.z] : null);
@@ -1545,8 +1679,14 @@ document.addEventListener('mousemove', (e) => {
   const sens = 0.0022 * (me.ads > 0.5 ? clamp(1.4 / me.zoom, 0.08, 1) : 1);
   me.yaw = wrapAngle(me.yaw - e.movementX * sens);
   me.pitch = clamp(me.pitch - e.movementY * sens, -1.5, 1.5);
+  if (me.hidden) lookFromCloset();
 });
-const canScope = () => me.alive && me.form === 'human';
+function lookFromCloset() {
+  const off = wrapAngle(me.yaw - me.hidden.yaw);
+  me.yaw = wrapAngle(me.hidden.yaw + clamp(off, -0.85, 0.85));
+  me.pitch = clamp(me.pitch, -0.45, 0.35);
+}
+const canScope = () => me.alive && me.form === 'human' && !me.hidden;
 document.addEventListener('mousedown', (e) => {
   if (!locked) return;
   if (me.spectator) { if (e.button === 0) nextSpecTarget(); return; }
@@ -1639,7 +1779,7 @@ function claw() {
 }
 
 function shoot() {
-  if (!me.alive || !joined) return;
+  if (!me.alive || !joined || me.hidden) return;
   if (clockT - me.lastShot < SHOT_CD) return;
   me.lastShot = clockT;
   const dir = new THREE.Vector3();
@@ -1687,7 +1827,7 @@ function shoot() {
 }
 
 function placeTrap() {
-  if (!me.alive || me.form !== 'human' || clockT - me.lastTrap < TRAP_CD) return;
+  if (!me.alive || me.form !== 'human' || me.hidden || clockT - me.lastTrap < TRAP_CD) return;
   me.lastTrap = clockT;
   const fx = me.pos.x - Math.sin(me.yaw) * 1.6, fz = me.pos.z - Math.cos(me.yaw) * 1.6;
   const [cx, cz] = W.collide(fx, fz, 0.3, false, me.pos.y);
@@ -1713,6 +1853,15 @@ const FORM = {
 };
 function updateMe(dt) {
   const F = FORM[me.form] || FORM.human;
+  if (me.hidden && !me.alive) { me.hidden = null; searchingMe.clear(); }
+  if (me.hidden) {
+    // shut in the dark, the doors a hand's width from your face
+    const s = me.hidden.spot;
+    me.pos.set(s.x, s.y, s.z); me.vel.set(0, 0, 0); me.velY = 0; me.moving = false; me.onGround = true;
+    me.flash = false; me.scoped = false; me.crouch = false; me.eye = FORM.human.eye;
+    lookFromCloset();
+    return;
+  }
   const rooted = clockT < me.trappedUntil || clockT < me.stunUntil;
   let fwd = 0, side = 0;
   if (locked && !chatting) {
@@ -1811,7 +1960,7 @@ function updateCamera(dt) {
   me.recoil *= Math.exp(-dt * 9);
   const fovT = 75 - me.ads * 20;
   if (Math.abs(camera.fov - fovT) > 0.01) { camera.fov = fovT; camera.updateProjectionMatrix(); }
-  $('crosshair').style.display = me.ads > 0.3 || !me.alive || me.form !== 'human' ? 'none' : '';
+  $('crosshair').style.display = me.ads > 0.3 || !me.alive || me.hidden || me.form !== 'human' ? 'none' : '';
 
   // viewmodels
   rifle.group.visible = me.alive && me.form === 'human';
@@ -1950,7 +2099,11 @@ function updateHud(dt) {
       if (b.o.kind === 'door' && st.hp > 0 && b.d < 2.4 && me.form === 'human') prompt += `\n<span class="key">R</span>${st.locked ? 'unbar the door' : 'bar the door'}`;
     }
   }
-  const use = !act && interaction();
+  if (me.alive && me.form === 'human' && !matchOver) {
+    if (me.hidden) prompt = `IN THE WARDROBE · it won't find you unless it saw you get in\n<span class="key">R</span>get out`;
+    else if (nearestCloset()) { const b = nearestBarrier(2.4, true); if (!b || b.d > nearestCloset().d) prompt = `<span class="key">R</span>hide in the wardrobe`; }
+  }
+  const use = !act && !me.hidden && interaction();
   if (use) prompt += `${prompt ? '\n' : ''}${use.k ? '<span class="key">G</span>hold to ' : ''}${use.text}`;
   $('prompt').innerHTML = prompt;
   updateCapture();
@@ -2103,9 +2256,9 @@ function step(dt) {
   musicI += (mt - musicI) * Math.min(1, dt * (mt > musicI ? 1.5 : 0.3));
   // being chased: one of them is hunting and close, or has found this player and is still on its way
   if (joined && !matchOver && phase.night && !me.isSkin && me.alive) {
-    let chased = clockT - lastHurtT < 4 || clockT - lastBashNear < 3;
+    let chased = clockT - lastHurtT < 4 || clockT - lastBashNear < 3 || searchingMe.size > 0;
     for (const e of skins.values()) {
-      if (chased) break;
+      if (chased || me.hidden) break;
       if (e.mode !== 0 && e.mode !== 3 && e.mode !== 4) continue; // hunting, smashing in, climbing in
       const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z);
       if (d < 24 || (d < 80 && clockT - sightedMeT < 14)) chased = true;
@@ -2139,7 +2292,8 @@ function step(dt) {
 
   renderer.clear();
   renderer.render(scene, camera);
-  if (joined && (rifle.group.visible || claws.group.visible)) {
+  $('slats').style.display = me.hidden && me.alive ? '' : 'none';
+  if (joined && !me.hidden && (rifle.group.visible || claws.group.visible)) {
     renderer.clearDepth();
     renderer.render(vmScene, vmCam);
   }

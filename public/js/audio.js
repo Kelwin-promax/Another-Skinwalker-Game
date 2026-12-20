@@ -1,7 +1,9 @@
 // Sounds are synthesized with WebAudio, except the chase music and the skinwalker's scream (public/audio).
 const SCARY_FROM = 5.5, SCARY_VOL = 1.25;
 // the chase music is played slower than recorded, so it sounds deeper and heavier (0.8 = about 4 semitones down)
-const MUSIC_RATE = 0.8; // where the loop of the bad part of the chase music starts, and how loud
+const MUSIC_RATE = 0.8;
+// the loop of the bad part of the chase music: from SCARY_FROM to SCARY_END, blended over LOOP_X seconds
+const SCARY_END = 11.9, LOOP_X = 0.4, HANDOVER = SCARY_END - LOOP_X; // the point of the full track where the loop takes over
 // the stretches of scream.mp3 with no gap in them
 const SCREAM_PARTS = [[0.6, 13.3], [15.2, 18.9], [20.6, 22.2]];
 export class Sfx {
@@ -143,46 +145,6 @@ export class Sfx {
       o.frequency.exponentialRampToValueAtTime(260 + det, t0 + dur);
       lg.connect(o.frequency);
       o.connect(shaper); o.start(t0); o.stop(t0 + dur);
-    }
-  }
-
-  skinPhrase(text, pos) {
-    // A low, layered voice: formant oscillators under a stretched browser voice.
-    if (this.ctx) {
-      const c = this.ctx, t0 = c.currentTime;
-      const { node } = this._out(pos, 30, 0.72);
-      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 520; bp.Q.value = 1.8;
-      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 920;
-      const e = c.createGain(); this._env(e, t0, 0.12, 0.48, 4.8);
-      lp.connect(bp); bp.connect(e); e.connect(node);
-      for (const [freq, detune, type] of [[82, -11, 'sawtooth'], [123, 7, 'sawtooth'], [164, -19, 'triangle']]) {
-        const o = c.createOscillator(); o.type = type;
-        o.frequency.setValueAtTime(freq, t0);
-        o.frequency.exponentialRampToValueAtTime(freq * 0.82, t0 + 4.6);
-        o.detune.value = detune;
-        const vib = c.createOscillator(); vib.frequency.value = 5.5 + Math.random() * 2;
-        const vg = c.createGain(); vg.gain.value = 14;
-        vib.connect(vg); vg.connect(o.frequency); vib.start(t0); vib.stop(t0 + 5);
-        o.connect(lp); o.start(t0); o.stop(t0 + 5);
-      }
-      const n = this._noise(4.8);
-      const ng = c.createGain(); ng.gain.value = 0.035;
-      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 160;
-      n.connect(hp); hp.connect(ng); ng.connect(e);
-    }
-    // the spoken words carry no position of their own: they fade with distance, and far away only the drone is left
-    const L = this.listener, dist = pos && L ? Math.hypot(pos[0] - L.x, pos[1] - L.y, pos[2] - L.z) : 0;
-    const volume = 0.72 / (1 + dist / 45);
-    if (dist > 150) return;
-    if (window.ReactNativeWebView) { // the app's web view can't speak, the phone does it
-      window.ReactNativeWebView.postMessage(JSON.stringify({ t: 'say', text, volume }));
-    } else if ('speechSynthesis' in window) {
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'pt-BR'; u.pitch = 0.42; u.rate = 0.58; u.volume = volume;
-      const voices = speechSynthesis.getVoices();
-      u.voice = voices.find(v => v.lang?.toLower?.().startsWith('pt')) || voices.find(v => /male|daniel|diego|guy/i.test(v.name)) || null;
-      speechSynthesis.cancel();
-      speechSynthesis.speak(u);
     }
   }
 
@@ -492,7 +454,7 @@ export class Sfx {
 
   // ---------------------------------------------------------------- recorded music and scream
   // audio/chase.mp3 starts calm and turns at 5.05 s, on a hit, into something much worse. The calm part
-  // loops all night; the hit and the bad part only play while a skinwalker is after you.
+  // plays only while a skinwalker is after you: the whole track, then its bad part on a loop.
   // audio/scream.mp3 is the scream it lets out when it hunts you.
   // Until they load (or if they can't), the procedural score and scream below stand in.
   async _loadRecordings() {
@@ -505,13 +467,9 @@ export class Sfx {
     };
     try {
       const b = await get('audio/chase.mp3');
-      this.calmBuf = this._loopBuffer(b, 0.1, 4.95, 0.35);
-      this.scaryBuf = this._loopBuffer(b, SCARY_FROM, 11.9, 0.4);
+      this.scaryBuf = this._loopBuffer(b, SCARY_FROM, SCARY_END, LOOP_X);
       this.chaseBuf = b;
       this.tBus = c.createGain(); this.tBus.gain.value = 1; this.tBus.connect(this.master);
-      this.calmGain = c.createGain(); this.calmGain.gain.value = 0; this.calmGain.connect(this.tBus);
-      const s = c.createBufferSource(); s.buffer = this.calmBuf; s.loop = true; s.playbackRate.value = MUSIC_RATE;
-      s.connect(this.calmGain); s.start();
       this.trackReady = true;
     } catch (err) { console.warn('chase music unavailable, using the synth score', err); }
     try { this.screamBuf = await get('audio/scream.mp3'); } catch (err) { console.warn('scream unavailable', err); }
@@ -529,21 +487,19 @@ export class Sfx {
     return out;
   }
 
-  // calm loop at night; when the chase starts, the hit and then the bad part on a loop; back to calm after it
+  // When a chase starts, the whole track from its first note: the calm opening, the hit, the bad part.
+  // At its end the bad part takes over on a loop (sample-exact, so there is no seam) until the chase is over.
   _tracks(I) {
     const c = this.ctx, now = c.currentTime;
-    const on = this._musicOn && I > 0.02;
-    const chase = on && this.chased;
-    this.calmGain.gain.setTargetAtTime(on && !chase ? 0.8 + 0.5 * I : 0, now, chase ? 0.08 : 0.9);
+    const chase = this._musicOn && I > 0.02 && this.chased;
     if (chase && !this.scary) {
-      // the recording from just before its hit, handed over sample-exact to the loop of what follows
       const g = c.createGain(); g.gain.value = SCARY_VOL; g.connect(this.tBus);
-      const t0 = now + 0.03, join = SCARY_FROM + 0.5;
-      const hit = c.createBufferSource(); hit.buffer = this.chaseBuf; hit.playbackRate.value = MUSIC_RATE;
-      hit.connect(g); hit.start(t0, 4.85, join - 4.85);
+      const t0 = now + 0.03;
+      const full = c.createBufferSource(); full.buffer = this.chaseBuf; full.playbackRate.value = MUSIC_RATE;
+      full.connect(g); full.start(t0, 0, HANDOVER);
       const loop = c.createBufferSource(); loop.buffer = this.scaryBuf; loop.loop = true; loop.playbackRate.value = MUSIC_RATE;
-      loop.connect(g); loop.start(t0 + (join - 4.85) / MUSIC_RATE, 0.5);
-      this.scary = { g, srcs: [hit, loop], endAt: 0 };
+      loop.connect(g); loop.start(t0 + HANDOVER / MUSIC_RATE, 0);
+      this.scary = { g, srcs: [full, loop], endAt: 0 };
     } else if (chase && this.scary.endAt) {
       // it found you again before the music had died away: no second hit, just back up
       this.scary.endAt = 0;

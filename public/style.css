@@ -133,3 +133,8 @@ kbd { background: #2a2a26; border: 1px solid #555; border-radius: 3px; padding: 
 #act { position: absolute; left: 50%; top: calc(50% + 84px); transform: translateX(-50%); width: 220px; text-align: center; font-size: 12px; font-weight: 800; letter-spacing: 2px; }
 #act .track { height: 8px; margin-top: 5px; }
 #actFill { height: 100%; width: 0; background: #ffcf7a; }
+/* inside a wardrobe: the world in strips between the louvres, the seam where the doors meet */
+#slats { position: fixed; inset: 0; pointer-events: none; z-index: 3;
+  background: linear-gradient(to right, transparent 49.4%, #030201 49.4%, #030201 50.6%, transparent 50.6%),
+    radial-gradient(ellipse at center, transparent 35%, rgba(0,0,0,.85)),
+    repeating-linear-gradient(to bottom, rgba(9,6,4,.98) 0px, rgba(20,13,8,.97) 20px, rgba(40,28,18,.9) 22px, rgba(0,0,0,0) 23px, rgba(0,0,0,0) 33px); }
