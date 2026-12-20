@@ -5,6 +5,7 @@ import { buildWorld, groundAt } from './world3d.js';
 import * as M from './models.js';
 import * as Creatures from './creatures.js';
 import { Sfx } from './audio.js';
+import { LIGHTWEIGHT } from './surface.js';
 
 const $ = (id) => document.getElementById(id);
 const sfx = new Sfx();
@@ -31,7 +32,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMapping = THREE.CustomToneMapping; // graded in surface.js
 renderer.autoClear = false;
 document.body.prepend(renderer.domElement);
 
@@ -154,7 +155,16 @@ function makeReticleTexture() {
 }
 
 // ---- lights
-const flashlight = new THREE.SpotLight(0xfff2d6, 0, 60, 0.42, 0.55, 1.2);
+const BEAM = 62, BEAM_REACH = 120, BEAM_ANGLE = 0.8; // brightness at night, metres, half the cone in radians
+const flashlight = new THREE.SpotLight(0xfff0d4, 0, BEAM_REACH, BEAM_ANGLE, 0.6, 0.9);
+if (!LIGHTWEIGHT) {
+  // trees and bodies throw long shadows that move with your hand
+  flashlight.castShadow = true;
+  flashlight.shadow.mapSize.set(1024, 1024);
+  flashlight.shadow.camera.near = 0.6;
+  flashlight.shadow.bias = -0.004;
+  flashlight.shadow.normalBias = 0.12;
+}
 flashlight.position.set(0.25, -0.2, 0);
 camera.add(flashlight);
 flashlight.target.position.set(0, 0, -10);
@@ -162,13 +172,11 @@ camera.add(flashlight.target);
 const muzzleLight = new THREE.PointLight(0xffc870, 0, 14, 2);
 muzzleLight.position.set(0.2, -0.1, -1);
 camera.add(muzzleLight);
-const skinLight = new THREE.PointLight(0xff2010, 0, 8, 1.5);
-scene.add(skinLight);
 // every hunter carries a flashlight; the closest few actually light the world
 const REMOTE_LIGHTS = 4;
 const remoteLights = [];
 for (let i = 0; i < REMOTE_LIGHTS; i++) {
-  const l = new THREE.SpotLight(0xfff2d6, 0, 55, 0.42, 0.55, 1.2);
+  const l = new THREE.SpotLight(0xfff0d4, 0, BEAM_REACH, BEAM_ANGLE, 0.6, 0.9);
   scene.add(l);
   scene.add(l.target);
   remoteLights.push(l);
@@ -527,6 +535,9 @@ function animateSkin(e, dt, speed) {
   if (mode !== 3 && clockT - (e.bashT ?? -9) < 0.8) mode = 3; // skinwalker players clawing at a barrier
   const amp = Math.min(1, speed * 0.13);
   const g = e.anim;
+  const organicPhase = g + Math.sin(t * 1.7 + e.sid * 2.1) * 0.08;
+  const shoulderSway = Math.sin(organicPhase * 0.5) * amp * 0.11;
+  const hipSway = Math.cos(organicPhase * 0.48) * amp * 0.09;
   // occasional violent twitch of the head, the way it never quite moves like an animal
   const twitch = Math.sin(t * 1.3 + e.sid) > 0.9 ? Math.sin(t * 63) * 0.4 : 0;
   let torsoX = 0.55 + Math.min(0.5, speed * 0.05), neckX = -0.5 - Math.min(0.4, speed * 0.03), headX = 0;
@@ -537,13 +548,18 @@ function animateSkin(e, dt, speed) {
   const hand = m.arms.map((A) => Math.min(ahead(A.s * 0.75, 1), ahead(A.s * 0.75, 2.2))), room = Math.min(ahead(0, 2.2), ...hand);
   torsoX = 0.35 + (torsoX - 0.35) * (0.4 + room * 0.6);
   const reach = hand.map((r) => Math.min(1, speed / 8) * r);
-  // indoors, under a porch and among low branches it comes down on all fours
+  // indoors, under a porch and among low branches it comes down on all fours, and in the open to run
+  const wind = clockT - (e.windT ?? -9), hit = clockT - (e.hitT ?? -9), leap = clockT - (e.leapT ?? -9);
+  const claw = e.windK === 'claw' && wind < 1 && hit < 0.4 ? 1 + clamp(hit / 0.16, 0, 1) : e.windK === 'claw' && wind < 0.5 && wind < hit ? clamp(wind / 0.28, 0, 1) : 0;
+  const pounce = e.windK === 'lunge' && wind < 0.75 && leap > wind ? 1 : leap < (e.leapDur ?? 0) + 0.1 ? 2 : leap < (e.leapDur ?? 0) + 0.9 && mode === 0 && speed < 3 ? 3 : 0;
+  e.pace = (e.pace ?? 0) + (speed - (e.pace ?? 0)) * Math.min(1, dt * 6);
+  e.gallop = mode < 2 && !claw && !pounce && e.pace > (e.gallop ? 7.6 : 8.5);
   if (W.cramped(e.x, e.z)) e.lowT = clockT + 0.8;
-  const low = clockT < (e.lowT ?? 0);
+  const cramped = clockT < (e.lowT ?? 0), low = cramped || e.gallop;
   let rootZ = 0, neckY = 0, neckZ = 0, headY = 0, pin = 0.12;
   let arm = [
-    [-0.25 - reach[0] + Math.sin(g) * 0.6 * amp * (0.3 + hand[0] * 0.7), -0.35 - reach[0] * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
-    [-0.25 - reach[1] - Math.sin(g) * 0.6 * amp * (0.3 + hand[1] * 0.7), -0.35 - reach[1] * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
+    [-0.25 - reach[0] + Math.sin(organicPhase) * 0.6 * amp * (0.3 + hand[0] * 0.7) + shoulderSway, -0.35 - reach[0] * 0.3, 0.25 + Math.sin(t * 3) * 0.15],
+    [-0.25 - reach[1] - Math.sin(organicPhase) * 0.6 * amp * (0.3 + hand[1] * 0.7) - shoulderSway, -0.35 - reach[1] * 0.3, 0.25 + Math.sin(t * 3 + 1) * 0.15],
   ];
   let leg = [0, 1].map((i) => {
     // its hands almost drag on the ground: going uphill it has to lift them
@@ -551,8 +567,8 @@ function animateSkin(e, dt, speed) {
     const rise = Math.min(2, Math.max(0, W.height(gx + sinR * 1.3, gz + cosR * 1.3), W.height(gx + sinR * 2.5, gz + cosR * 2.5)) - e.y);
     if (rise > 0) { arm[i][0] -= rise * 0.2; arm[i][1] -= rise * 0.6; }
     arm[i][0] += (1 - hand[i]) * 0.4; // something in the way: they trail behind instead
-    const ph = g + i * Math.PI;
-    return [-0.6 + Math.sin(ph) * 0.6 * amp, 1.3 + Math.max(0, -Math.cos(ph)) * 0.8 * amp, -0.85 - Math.max(0, Math.sin(ph)) * 0.35 * amp];
+    const ph = organicPhase + i * Math.PI;
+    return [-0.6 + Math.sin(ph) * 0.6 * amp + hipSway * (i ? -1 : 1), 1.3 + Math.max(0, -Math.cos(ph)) * 0.8 * amp, -0.85 - Math.max(0, Math.sin(ph)) * 0.35 * amp];
   });
   if (speed > 7) rootY = Math.abs(Math.sin(g)) * 0.15;
   const step = 0.8 + speed * 0.08; // on a steep slope it rides higher, so the uphill leg has room
@@ -562,6 +578,41 @@ function animateSkin(e, dt, speed) {
     torsoX = 1.65; neckX = -1.29; headX = -1.1 + Math.sin(t * 1.1) * 0.06; headZ *= 0.35; rootY = -0.81; rootZ = -1.6;
     arm = [crawlArm(g, amp, hand[0]), crawlArm(g + Math.PI, amp, hand[1])];
     leg = [crawlLeg(g + Math.PI, amp), crawlLeg(g, amp)];
+    if (e.gallop) {
+      // a real gallop: the arms reach out together, the legs drive together, the back bends and flings it forward
+      const ph = g * 0.62, s = Math.sin(ph);
+      torsoX += s * 0.16; neckX -= s * 0.12; rootY += 0.08 + Math.max(0, Math.cos(ph)) * 0.3; jawX = 0.3 + s * 0.1; headX = -0.72 - s * 0.1; // eyes on the prey
+      arm = [crawlArm(ph, 1.6, hand[0]), crawlArm(ph + 0.55, 1.6, hand[1])];
+      leg = [crawlLeg(ph + 2.5, 1.5), crawlLeg(ph + 3.0, 1.5)];
+    }
+  } else if (mode === 0 && speed < 1) {
+    // standing over something: slow, uneven breaths
+    const b = Math.sin(t * 1.9 + e.sid) * 0.5 + Math.sin(t * 3.1) * 0.2;
+    torsoX += b * 0.05; neckX -= b * 0.04; jawX += 0.06 + b * 0.05;
+  }
+  if (mode === 0 && !cramped && claw) {
+    // one arm cocked behind its skull, then the whole body follows it down and across
+    const h = e.windH ? 1 : 0, up = Math.min(1, claw), down = Math.max(0, claw - 1);
+    torsoX = 0.5 - up * 0.32 + down * 0.85; neckX = -0.55 - down * 0.35; headY = (h ? -1 : 1) * m.arms[0].s * (0.25 - down * 0.5); headZ = 0; jawX = 0.6;
+    arm[h] = [-3.0 * up + down * 2.35, -1.25 * up + down * 1.1, 0.05];
+    arm[1 - h] = [-0.2 + down * 0.7, -0.7, 0.5];
+    leg[h] = [-0.35, 1.0, -0.65]; leg[1 - h] = [-1.0, 1.35, -0.4];
+    rootY = -0.12 - down * 0.15;
+  } else if (mode === 0 && !cramped && pounce === 1) {
+    // coiled, shaking, everything pulled in under it
+    const k = clamp(wind / 0.35, 0, 1);
+    torsoX = 0.6 + k * 0.75; neckX = -0.6 - k * 0.65; headX = -0.4 * k; headZ = Math.sin(t * 47) * 0.05; jawX = 0.25 + k * 0.5; rootY = -0.75 * k;
+    arm = [0, 1].map((i) => [-0.9 * k + Math.sin(t * 43 + i) * 0.03, -0.75, 0.6]);
+    leg = [[-1.35 * k - 0.3, 1.1 + k * 1.05, -0.75], [-1.2 * k - 0.3, 1.1 + k * 0.95, -0.75]];
+  } else if (mode === 0 && pounce === 2) {
+    // in the air: arms out ahead with the claws open, legs trailing
+    torsoX = 1.45; neckX = -1.25; headX = -0.5; headZ = 0; jawX = 0.85; rootY = -0.35; pin = 0.4;
+    arm = [[-2.75, -0.25, -0.15], [-2.6, -0.35, -0.15]]; leg = [[0.75, 0.5, 0.1], [0.5, 0.75, 0.1]];
+  } else if (mode === 0 && !cramped && pounce === 3) {
+    // missed: down on its knuckles, gathering itself
+    const k = 1 - clamp((leap - e.leapDur) / 0.9, 0, 1);
+    torsoX += 0.75 * k; neckX -= 0.5 * k; rootY -= 0.55 * k; headZ = Math.sin(t * 21) * 0.22 * k;
+    leg = leg.map(([a, b, c]) => [a - 0.6 * k, b + 0.75 * k, c]);
   }
 
   if (mode === 2) {
@@ -610,6 +661,12 @@ function animateSkin(e, dt, speed) {
       arm = [[-3.4 + Math.sin(t * 13) * 0.05 + settle * 0.35, -0.71, 0], [-3.4 - Math.sin(t * 13) * 0.05 + settle * 0.35, -0.71, 0]];
       leg = [[1.52 + Math.sin(t * 15) * 0.05, 0.07, 0.11], [1.52 - Math.sin(t * 15) * 0.05, 0.07, 0.11]];
       pin = 0;
+    } else if (e.climbKind === 'chimney') {
+      // hand over hand up the logs, then down the flue
+      const s = Math.sin(t * 9);
+      torsoX = 0.12; neckX = -0.35; headX = -0.2; headZ = twitch * 0.3;
+      arm = [[-2.75 + s * 0.4, -0.45 - s * 0.35, 0.7], [-2.75 - s * 0.4, -0.45 + s * 0.35, 0.7]];
+      leg = [[-0.95 + s * 0.45, 1.6 - s * 0.35, -0.5], [-0.95 - s * 0.45, 1.6 + s * 0.35, -0.5]];
     } else {
       torsoX = 1.65; neckX = -1.29; headX = -1.1; headZ = twitch * 0.3; rootY = -0.81; rootZ = -1.6;
       arm = [crawlArm(t * 13, 1, 1), crawlArm(t * 13 + Math.PI, 1, 1)];
@@ -648,7 +705,16 @@ function animateSkin(e, dt, speed) {
     eye = 0.45 + Math.sin(t * 5) * 0.2;
     if (clockT > (e.droolT ?? 0)) { e.droolT = clockT + 0.35; puff(m.jaw.getWorldPosition(new THREE.Vector3()), 0x9fce3a, 1, 0.5, 0.7, 0.6); }
   }
-  const fast = mode === 3 ? 22 : 12;
+  if (mode < 2) {
+    // it leans into its turns, and the skull stays on you while the body goes elsewhere
+    const spin = wrapAngle(e.rot - (e.wasRot ?? e.rot)) / Math.max(dt, 1e-3);
+    e.spin = (e.spin ?? 0) + (clamp(spin, -4, 4) - (e.spin ?? 0)) * Math.min(1, dt * 6);
+    if (!e.poisoned) roll = -e.spin * 0.045 * Math.min(1, speed / 6);
+    const dx = me.pos.x - e.x, dz = me.pos.z - e.z;
+    if (!low && !claw && Math.hypot(dx, dz) < 35) headY = clamp(wrapAngle(Math.atan2(dx, dz) - e.rot), -1, 1) * 0.75;
+  }
+  e.wasRot = e.rot;
+  const fast = mode === 3 ? 22 : claw || pounce === 2 ? 26 : 12;
   rx(m.torso, torsoX, fast);
   rx(m.neck, neckX, fast);
   rx(m.head, headX, fast);
@@ -683,9 +749,9 @@ function animateSkin(e, dt, speed) {
     tg.rotation.z = Math.sin(t * 1.7 + i) * 0.12;
   }
   e.eye = (e.eye ?? 1) + (eye - (e.eye ?? 1)) * Math.min(1, dt * 4);
-  const glow = (0.25 + nightF * 0.25 + Math.sin(t * 4 + e.sid) * 0.03) * e.eye;
+  const glow = (0.025 + nightF * 0.055 + Math.sin(t * 0.9 + e.sid) * 0.008) * e.eye;
   for (const s of m.eyes) s.scale.setScalar(Math.max(0.001, glow));
-  m.eyeMat.color.setRGB(0.04 + 0.96 * e.eye, 0.03 * e.eye, 0.01 * e.eye);
+  m.eyeMat.color.setRGB(0.04 + 0.78 * e.eye, 0.04 + 0.74 * e.eye, 0.03 + 0.63 * e.eye); // they go dark when it goes down
 }
 
 // A rifle is 1.4 m long. Close to a wall, a trunk or a rock the barrel has to point up: by this angle.
@@ -709,12 +775,22 @@ function freeSide(x, z, yaw) {
 
 // graze, walk, bound away with the tail up, freeze and stare… or be fed on
 function animateDeer(d, dt, speed) {
-  const m = d.model, t = clockT, st = d.state, amp = Math.min(0.75, speed * 0.14), gallop = speed > 5;
-  const phases = [0, gallop ? 0.4 : Math.PI, Math.PI, gallop ? Math.PI + 0.4 : 0];
+  const m = d.model, t = clockT, st = d.state, gallop = speed > 5;
+  const gait = gallop ? 1.25 : speed > 3 ? 0.78 : speed > 0.2 ? 0.48 : 0;
+  const amp = gait;
+  const phases = gallop
+    ? [0.15, 2.55, 3.25, 5.65]
+    : [0, Math.PI * 0.92, Math.PI, Math.PI * 1.92];
   for (let i = 0; i < 4; i++) {
-    const ph = d.walk + phases[i], lift = Math.max(0, -Math.cos(ph)) * amp;
-    m.legs[i].rotation.x = Math.sin(ph) * amp;
-    m.knees[i].rotation.x = i < 2 ? lift * 1.7 : -lift * 1.2; // front knees fold back, hocks fold forward
+    const ph = d.walk + phases[i];
+    const stride = Math.sin(ph) * amp;
+    const lift = Math.max(0, -Math.cos(ph)) * amp;
+    m.legs[i].rotation.x += (stride - m.legs[i].rotation.x) * Math.min(1, dt * 12);
+    m.knees[i].rotation.x += (((i < 2 ? lift * 1.15 : -lift * 1.05) + (speed < 0.2 ? Math.sin(t * 0.8 + i) * 0.015 : 0)) - m.knees[i].rotation.x) * Math.min(1, dt * 15);
+    // keep the hoof from toe-flicking: it plants, rolls forward, then lifts softly
+    const ankle = i < 2 ? -lift * 0.16 : lift * 0.22;
+    m.knees[i].rotation.z += (Math.sin(ph + i * 0.25) * 0.025 - m.knees[i].rotation.z) * Math.min(1, dt * 8);
+    m.knees[i].children[0]?.rotation?.set(ankle, 0, 0);
   }
   const bitten = st === 6, drinking = st === 5, graze = st === 0;
   const neckT = graze ? 2.3 : drinking ? 0.62 : bitten ? -0.35 : st === 3 ? -0.3 : gallop ? 0.35 : 0.12;
@@ -768,13 +844,14 @@ function updateEntities(dt) {
   const lit = [...remotes.values()].filter((r) => (r.flags & 1) && (r.flags & 4)).sort((a, b) => a.dist - b.dist);
   for (let i = 0; i < REMOTE_LIGHTS; i++) {
     const l = remoteLights[i], r = lit[i];
+    l.visible = i < remotes.size; // every light in the scene costs, even a dark one
     if (!r || r.dist > 120) { l.intensity = 0; continue; }
     const cp = Math.cos(r.pitch);
     const fx = -Math.sin(r.yaw) * cp, fy = Math.sin(r.pitch), fz = -Math.cos(r.yaw) * cp;
     const eye = (r.flags & 2) ? 1.0 : 1.45;
     l.position.set(r.x + fx * 0.5, r.y + eye, r.z + fz * 0.5);
     l.target.position.set(r.x + fx * 10, r.y + eye + fy * 10, r.z + fz * 10);
-    l.intensity = 2 + 43 * nightF;
+    l.intensity = 2 + (BEAM - 2) * nightF;
   }
 
   for (const d of deers.values()) {
@@ -847,8 +924,6 @@ function updateEntities(dt) {
     m.group.rotation.set(e.tilt, e.rot, e.lean, 'YXZ');
     animateSkin(e, dt, speed);
   }
-  const [ns] = nearestSkin();
-  if (ns) { skinLight.position.set(ns.x, ns.y + 4.2, ns.z); skinLight.intensity = 5; } else skinLight.intensity = 0;
   for (const list of bars) for (const b of list) b.update(dt, clockT);
 }
 
@@ -1027,7 +1102,7 @@ function onMsg(m) {
         addFeed(`${pname(m.by, m.byId)} shot a ${c.bitten ? 'bitten ' : ''}deer… <span style="color:#ff6a5a">${c.bitten ? 'it hadn\'t turned yet' : 'just a deer'} (${m.misses}/${m.need})</span>`);
         if (m.misses === m.need - 1) showCenter('THE FOREST IS WATCHING', 'One more wrong kill and night falls.', '#ff8a5a', 4);
         else if (m.byId === me.id && m.misses < m.need) showCenter('', c.bitten ? 'It was bitten, but it was still a deer. That counts against you.' : 'Just a deer. The skinwalker is still out there.', '#ddd', 3);
-      } else addFeed(`${pname(m.by, m.byId)} shot a deer`);
+      } else if (m.byId) addFeed(`${pname(m.by, m.byId)} shot a deer`);
       break;
     }
     case 'deerBitten': {
@@ -1176,8 +1251,26 @@ function onMsg(m) {
     case 'trapped':
       me.trappedUntil = clockT + m.dur;
       break;
+    case 'skinWind': { // it is about to strike
+      const e = skins.get(m.sid);
+      if (!e) break;
+      Object.assign(e, { windT: clockT, windK: m.k, windH: m.h });
+      sfx.snarl([e.x, e.y + 2, e.z], m.k === 'lunge');
+      break;
+    }
+    case 'skinLeap': {
+      const e = skins.get(m.sid);
+      if (e) Object.assign(e, { leapT: clockT, leapDur: m.dur });
+      sfx.scream([m.x, m.y + 2, m.z], false);
+      puff(new THREE.Vector3(m.x, m.y + 0.3, m.z), 0x3a3226, 12, 2.5, 0.8);
+      break;
+    }
     case 'skinAttack': {
       const e = skins.get(m.sid ?? 0);
+      if (e) {
+        if (clockT - (e.windT ?? -9) > 0.9) Object.assign(e, { windT: clockT - 0.2, windK: 'claw', windH: (e.windH ?? 0) ? 0 : 1 }); // a skinwalker player strikes at once
+        e.hitT = clockT;
+      }
       const pos = m.x !== undefined ? [m.x, m.y + 2, m.z] : e ? [e.x, e.y + 2, e.z] : null;
       sfx.slash(pos);
       if (m.id === me.id) me.shake = 0.8;
@@ -1192,6 +1285,19 @@ function onMsg(m) {
       if (e) sfx.growl([e.x, e.y + 2, e.z]);
       break;
     }
+    case 'skinPhrase': {
+      const pos = m.x !== undefined ? [m.x, m.y + 2.2, m.z] : null;
+      sfx.skinPhrase(m.text, pos);
+      break;
+    }
+    case 'skinSighting':
+      sfx.agonizingSighting(m.x !== undefined ? [m.x, m.y + 2.4, m.z] : null);
+      // the ground only shakes for the one it found, and for whoever is close
+      me.shake = Math.max(me.shake, m.id === me.id ? 0.75 : 0.75 * Math.max(0, 1 - Math.hypot(m.x - me.pos.x, m.z - me.pos.z) / 60));
+      break;
+    case 'bleat':
+      sfx.bleat([m.x, m.y + 1, m.z]);
+      break;
     case 'chat': addChat(m.text, m.name, m.color, m.sys); break;
     case 'bars': applyBars(m.list); break;
     case 'bar': {
@@ -1221,9 +1327,14 @@ function onMsg(m) {
     }
     case 'climb': {
       const e = skins.get(m.sid ?? 0);
-      const o = W.OPENINGS[m.o];
-      if (e && o) { e.climbT = clockT; e.climbKind = o.kind; e.climbDur = o.kind === 'door' ? 0.6 : 1.3; }
-      sfx.growl(barPos(m.c, m.o).toArray());
+      const kind = m.kind || W.OPENINGS[m.o]?.kind, c = W.CABINS[m.c];
+      if (e) { e.climbT = clockT; e.climbKind = kind; e.climbDur = kind === 'chimney' ? 5 : kind === 'door' ? 0.6 : 1.3; }
+      if (kind === 'chimney') {
+        // claws on the roof, then soot coming down into the fire
+        const [fx, fz] = W.cabinToWorld(c, 0, W.FIRE.z);
+        sfx.growl([fx, c.y + 7, fz]);
+        for (let i = 0; i < 4; i++) setTimeout(() => puff(new THREE.Vector3(fx, c.y + 1, fz), 0x1c1a18, 8, 1.4, 1, 0.8), 2200 + i * 550);
+      } else sfx.growl(barPos(m.c, m.o).toArray());
       break;
     }
     case 'gameOver': {
@@ -1812,9 +1923,27 @@ function updateHud(dt) {
 
 // ------------------------------------------------------------------ main loop
 const clock = new THREE.Clock();
+// A slow graphics card gets a slightly softer picture instead of a slower one.
+const SHARP = Math.min(window.devicePixelRatio, 1.5);
+let sharp = 1, sharpest = 1, paceT = 0, paceN = 0, paceWait = 3;
+function keepPace(dt) {
+  if (LIGHTWEIGHT || document.hidden || !joined || dt > 0.25) return; // the app has its own setting
+  if ((paceWait -= dt) > 0) return;
+  paceT += dt;
+  if (++paceN < 60) return;
+  const fps = paceN / paceT, want = fps < 27 ? Math.max(0.7, sharp - 0.1) : fps > 29 ? Math.min(sharpest, sharp + 0.1) : sharp;
+  paceT = paceN = 0;
+  if (Math.abs(want - sharp) < 0.01) return;
+  if (want < sharp) sharpest = want; // it has been tried, don't keep going back and forth
+  paceWait = want > sharp ? 8 : 1.5; // quick to give way, slow to try again
+  sharp = want;
+  renderer.setPixelRatio(SHARP * sharp);
+}
 function frame() {
   requestAnimationFrame(frame);
-  step(Math.min(clock.getDelta(), 0.05));
+  const dt = clock.getDelta();
+  keepPace(dt);
+  step(Math.min(dt, 0.05));
 }
 function step(dt) {
   clockT += dt;
@@ -1832,8 +1961,9 @@ function step(dt) {
     scene.fog.far = 180;
     world.hemi.intensity += 1.2;
   }
-  flashlight.intensity = me.flash && me.alive && me.form === 'human' ? 2 + 43 * nightF : 0;
-  vmHemi.intensity = THREE.MathUtils.lerp(1.3, 0.12, nightF) + (me.flash ? 0.25 : 0) + (me.form === 'beast' ? 0.8 : 0);
+  flashlight.intensity = me.flash && me.alive && me.form === 'human' ? 2 + (BEAM - 2) * nightF : 0;
+  flashlight.shadow.autoUpdate = flashlight.intensity > 8;
+  vmHemi.intensity = THREE.MathUtils.lerp(1.3, 0.12, nightF) + (me.flash ? 0.7 : 0) + (me.form === 'beast' ? 0.8 : 0);
   vmDir.intensity = THREE.MathUtils.lerp(1.2, 0.05, nightF);
   sfx.setListener(camera.position.x, camera.position.y, camera.position.z, me.yaw);
   sfx.setNight(nightF);
@@ -1874,7 +2004,7 @@ function step(dt) {
   const aiming = joined && me.ads > 0.4 && rifle.group.visible;
   rifle.eyepiece.material = aiming ? lensLive : lensGlass;
   lensLive.color.setScalar(THREE.MathUtils.smoothstep(me.ads, 0.4, 0.8));
-  lensGlass.color.setScalar(1 - nightF * 0.8);
+  lensGlass.color.setScalar(0.5 - nightF * 0.4);
   if (aiming) {
     const auto = renderer.shadowMap.autoUpdate;
     renderer.shadowMap.autoUpdate = false;

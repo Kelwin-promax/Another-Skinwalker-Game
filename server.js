@@ -23,16 +23,29 @@ const CFG = {
   HEAD_DMG: 100,
   TRAP_PLAYER_DMG: 25,
   TRAP_PLAYER_ROOT: 3,
-  SKIN_SPEED: 7.4,
+  SKIN_SPEED: 8.6,           // a little faster than a hunter can run
   SKIN_REACH: 3.1,           // how close it has to get to claw at someone (its head alone is 2 m ahead of its feet)
   SKIN_FLEE_SPEED: 13,
   SKIN_DMG: 34,
-  SKIN_ATTACK_CD: 1.3,
-  SKIN_FLEE_TIME: 7,
-  SKIN_STUN_TIME: 6,
+  // --- how it fights: three swipes, then it backs off and circles; from further out it leaps
+  CLAW_WINDUP: 0.3,          // the arm goes up: get out of reach before it comes down
+  CLAW_ARC: 1.05,            // radians either side of where it faces
+  CLAW_AGAIN: 0.3,
+  CLAW_COMBO: 3,
+  CLAW_REST: 0.9,
+  LUNGE_MIN: 4.6, LUNGE_MAX: 15,
+  LUNGE_WINDUP: 0.5,         // crouched and snarling. it leaps at where you are when this ends
+  LUNGE_SPEED: 23,
+  LUNGE_HIT: 2.1,
+  LUNGE_RECOVER: 0.75,       // a missed leap leaves it sprawling
+  LUNGE_CD: 3,
+  SKIN_ACCEL: 17, SKIN_BRAKE: 26,
+  SKIN_GALLOP: 8.4,          // faster than this it runs on all fours
+  SKIN_FLEE_TIME: 4.5,
+  SKIN_STUN_TIME: 5,
   NEW_SKIN_DELAY: 8,
   SKIN_TRANSFORM: 5,         // seconds the skinwalker spends transforming at nightfall
-  SKIN_TELEPORT_CD: 20,
+  SKIN_TELEPORT_CD: 12,
   SPAWN_PROTECT: 8,          // the skinwalker ignores freshly respawned hunters this long
   // --- the skinwalker feeding on deer during the day: it bites and drinks, the deer lives,
   // and after one night a bitten deer is a skinwalker too
@@ -56,11 +69,19 @@ const CFG = {
   REGEN_RATE: 15,            // hp per second
   // --- cabin sieges
   LOCK_RANGE: 2.6,
-  BASH_CD: 1.25,             // the skinwalker slams a door / window this often
-  BASH_DMG: 8,
+  BASH_CD: 0.95,             // the skinwalker slams a door / window this often
+  BASH_DMG: 10,
   BEAST_BASH_DMG: 12,        // a skinwalker *player* clawing at a barrier
   CLIMB_DOOR: 0.6,
   CLIMB_WINDOW: 1.3,
+  CLIMB_CHIMNEY: 5,          // up the wall, over the top and down the flue
+  CHIMNEY_AFTER: 13,         // seconds at a cabin that won't give way before it tries the chimney…
+  CHIMNEY_WATCHED: 7,       // …or this long if hunters are watching the way in it picked
+  // --- a night that falls by itself: it feeds on the herd first, then comes for the hunters
+  HERD_TIME: 14,             // seconds of feeding before it goes looking for them
+  SKIN_SIGHT: 170,
+  SKIN_HEARING: 55,          // this close it notices a hunter without seeing them
+  FEED_TIME: 5,
   // --- meat, bait and capture
   MEAT_PER_DEER: 2,
   MAX_MEAT: 4,               // pieces a hunter can carry, raw and poisoned together
@@ -122,6 +143,9 @@ function makeWalker(d, original) {
     stunUntil: 0, fleeUntil: 0, fleeFrom: null, attackCd: 0, teleportAt: 0, stuckT: 0, sidestepUntil: 0, sideDir: 1, growlAt: 0,
     bash: null, bashAt: 0, climb: null,
     atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
+    sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: 0,
+    v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0, hand: 0,
+    hunting: true, herdUntil: 0, feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
   });
 }
 
@@ -359,7 +383,7 @@ function updateDeer(d, dt, t) {
   else [d.x, d.z, d.rot] = W.collideBody(d.x, d.z, d.rot, deerPlan(d), { turn: true, passes: 1 }); // lowering its head takes room too
   d.y = W.footing(d.x, d.z);
 }
-const beastPlan = (b) => (W.cramped(b.x, b.z) ? W.BODIES.crawling : W.BODIES.beast);
+const beastPlan = (b) => (W.cramped(b.x, b.z) || b.v > CFG.SKIN_GALLOP ? W.BODIES.crawling : W.BODIES.beast);
 const deerPlan = (d) => !d.buck && !d.isSkin ? W.BODIES.deer : d.state === 'graze' ? W.BODIES.buckGrazing : W.BODIES.buck;
 
 // Nobody stands inside anybody else: animals, skinwalkers, hunters and whatever is lying around.
@@ -425,10 +449,11 @@ function moveCreature(c, speed, dt, minH) {
 }
 
 // A bitten deer is still just a deer until dawn: shooting it is a wrong kill like any other.
+// p is null when a skinwalker caught it at night.
 function killDeer(d, p) {
   d.alive = false;
   d.respawnAt = now() + CFG.DEER_RESPAWN;
-  p.deerKills++;
+  if (p) p.deerKills++;
   let forced = false;
   if (cycle.phase === 'day') {
     cycle.misses++;
@@ -437,7 +462,7 @@ function killDeer(d, p) {
   const [x, z, rot] = W.settle(d.x, d.z, d.rot, W.BODIES.carcass); // it needs room to lie down
   const c = { id: nextCarcassId++, deer: d.id, x, y: W.height(x, z), z, rot, buck: d.buck, bitten: d.bitten, cut: false, until: now() + CFG.CARCASS_TIME };
   carcasses.set(c.id, c);
-  broadcast({ t: 'deerDown', id: d.id, by: p.name, byId: p.id, misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, c: carcassView(c) });
+  broadcast({ t: 'deerDown', id: d.id, by: p ? p.name : '', byId: p ? p.id : 0, misses: cycle.misses, need: CFG.MISSES_FOR_NIGHT, c: carcassView(c) });
   sendRoster();
   if (forced) startNight('misses');
 }
@@ -545,6 +570,9 @@ function startNight(reason) {
     Object.assign(w, {
       x: d.x, y: d.y, z: d.z, rot: d.rot, mode: 'hunt', stunUntil: now() + CFG.SKIN_TRANSFORM, fleeUntil: 0, attackCd: now() + CFG.SKIN_TRANSFORM + 1, stuckT: 0,
       bash: null, climb: null, atePoisonAt: 0, collapseAt: 0, downUntil: 0, tied: false, tiedBy: 0, strain: 0,
+      sawPlayerId: 0, sawUntil: 0, screamAt: 0, phraseAt: now() + 12 + rnd() * 18,
+      v: 0, strike: null, swipes: 0, circleUntil: 0, lungeAt: 0,
+      hunting: reason !== 'time', herdUntil: now() + CFG.SKIN_TRANSFORM + CFG.HERD_TIME * (0.8 + rnd() * 0.4), feedUntil: 0, siegeC: -1, siegeT: 0, watched: [], watchAt: 0,
     });
     spots.push([w.sid, r2(w.x), r2(w.y), r2(w.z)]);
   }
@@ -650,23 +678,43 @@ const SIEGE = W.CABINS.map((c) => W.OPENINGS.map((o) => {
   const side = (x, z) => { const [px, pz] = W.collide(x, z, 0.6, true); return { x: px, z: pz, cramped: Math.hypot(px - x, pz - z) > 0.3 }; };
   return { out: side(i.ox, i.oz), in: side(i.ix, i.iz) };
 }));
-// steer toward (tx,tz) without walking face-first into a cabin: go via its corners
+// steer toward (tx,tz) without walking face-first into a cabin: the shortest way past its corners.
+// A corner counts as reached from a few steps away, so it runs a curve around it instead of circling it.
+const CORNERS = [[KX, KZ], [KX, -KZ], [-KX, -KZ], [-KX, KZ]], CORNER_NEAR = 2.6;
+function pastCorners(ax, az, bx, bz, used) {
+  if (!segHitsBox(ax, az, bx, bz, BX, BZ)) return { d: Math.hypot(bx - ax, bz - az), via: null };
+  let best = null;
+  CORNERS.forEach(([cx, cz], i) => {
+    if (used & (1 << i) || segHitsBox(ax, az, cx, cz, BX, BZ)) return;
+    const rest = pastCorners(cx, cz, bx, bz, used | (1 << i));
+    const d = rest ? rest.d + Math.hypot(cx - ax, cz - az) : Infinity;
+    if (rest && (!best || d < best.d)) best = { d, via: CORNERS[i] };
+  });
+  return best;
+}
 function routeAround(x, z, tx, tz) {
   for (const c of W.CABINS) {
-    const [ax, az] = W.toLocal(c, x, z), [bx, bz] = W.toLocal(c, tx, tz);
-    if (Math.abs(ax) < BX && Math.abs(az) < BZ) continue;
+    let [ax, az] = W.toLocal(c, x, z);
+    const [bx, bz] = W.toLocal(c, tx, tz);
     if (!segHitsBox(ax, az, bx, bz, BX, BZ)) continue;
-    let best = null, bd = Infinity;
-    for (const [cx, cz] of [[KX, KZ], [-KX, KZ], [KX, -KZ], [-KX, -KZ]]) {
-      if (Math.hypot(cx - ax, cz - az) < 1 || segHitsBox(ax, az, cx, cz, BX, BZ)) continue;
-      const d = Math.hypot(cx - ax, cz - az) + Math.hypot(bx - cx, bz - cz);
-      if (d < bd) { bd = d; best = [cx, cz]; }
+    const near = CORNERS.findIndex(([cx, cz]) => Math.hypot(cx - ax, cz - az) < CORNER_NEAR);
+    if (near >= 0) [ax, az] = CORNERS[near];
+    else if (Math.abs(ax) < BX && Math.abs(az) < BZ) {
+      // right up against the logs: fine if what it wants is on this side, otherwise along the wall
+      if (!segHitsBox(ax, az, bx, bz, W.CABIN_W / 2, W.CABIN_D / 2)) continue;
+      if (BX - Math.abs(ax) < BZ - Math.abs(az)) ax = Math.sign(ax) * KX; else az = Math.sign(az) * KZ;
     }
-    if (best) return W.cabinToWorld(c, best[0], best[1]);
+    const way = pastCorners(ax, az, bx, bz, near >= 0 ? 1 << near : 0);
+    if (way?.via) return W.cabinToWorld(c, way.via[0], way.via[1]);
   }
   return [tx, tz];
 }
 
+const hunterSees = (x, y, z) => [...players.values()].some((p) => isHunter(p) && p.form === 'human' && sees(p, x, y, z, 0.72, 36));
+// the way over the roof, in cabin space: [share of the climb, z, height]
+const BACK_WALL = -W.CABIN_D / 2, CHIMNEY_TOP = W.CABIN_H + W.ROOF_RISE + 1.3;
+const FLUE = [[0, BACK_WALL - SIEGE_OFF, 0], [0.1, BACK_WALL - 1.1, 0.3], [0.5, BACK_WALL - 1.1, CHIMNEY_TOP], [0.62, BACK_WALL + W.WALL_T + 0.4, CHIMNEY_TOP], [0.88, BACK_WALL + W.WALL_T + 0.4, 0.2], [1, BACK_WALL + W.WALL_T + 2.8, 0]];
+const BACK_WINDOW = W.OPENINGS.findIndex((o) => o.nz === -1); // what clients that know no chimney are told
 // The skinwalker and its prey are on opposite sides of a cabin wall: pick a way through.
 // Open doors and smashed windows are cheap; intact barriers cost time to break.
 function siegeStep(w, tx, tz) {
@@ -674,14 +722,25 @@ function siegeStep(w, tx, tz) {
   if (sc === tc) return null;
   const ci = sc >= 0 ? sc : tc, leaving = sc >= 0;
   let best = null, bd = Infinity;
+  // which ways in are the hunters looking at? it checks every few seconds, not every time a head turns
+  if (now() > w.watchAt || w.watchC !== ci) {
+    w.watchAt = now() + 3; w.watchC = ci;
+    w.watched = W.OPENINGS.map((o) => { const s = leaving ? SIEGE[ci][o.i].in : SIEGE[ci][o.i].out; return hunterSees(s.x, W.CABINS[ci].y + 1.8, s.z); });
+  }
   for (const o of W.OPENINGS) {
     const s = SIEGE[ci][o.i], { x: fx, z: fz, cramped } = leaving ? s.in : s.out, { x: ex, z: ez } = leaving ? s.out : s.in;
     const open = W.passable(ci, o.i, true);
     let cost = Math.hypot(fx - w.x, fz - w.z) * 1.3 + Math.hypot(tx - ex, tz - ez);
     if (cramped || s.in.cramped) cost += 12;
     if (!open) cost += 8 + W.BARRIERS[ci][o.i].hp * 0.3;
-    if (w.bash && w.bash.c === ci && w.bash.o === o.i) cost -= 15; // keep at it
+    if (w.bash && w.bash.c === ci && w.bash.o === o.i) cost -= 30; // keep at it
+    if (w.watched[o.i]) cost += 18; // it prefers a way in that nobody is watching
     if (cost < bd) { bd = cost; best = { c: ci, o: o.i, fx, fz, ex, ez, open, kind: o.kind }; }
+  }
+  // The last resort: the cabin holds, or its way in is being watched. Over the roof and down the chimney.
+  if (!leaving && best && !best.open && w.siegeC === ci && w.siegeT > (w.watched[best.o] ? CFG.CHIMNEY_WATCHED : CFG.CHIMNEY_AFTER)) {
+    const [[fx, fz], [ex, ez]] = [FLUE[0], FLUE.at(-1)].map(([, z]) => W.cabinToWorld(W.CABINS[ci], 0, z));
+    if (!hunterSees(fx, W.CABINS[ci].y + 2, fz)) best = { c: ci, o: BACK_WINDOW, fx, fz, ex, ez, open: true, kind: 'chimney' };
   }
   return best;
 }
@@ -715,6 +774,106 @@ function tearRope(w, t) {
   broadcast({ t: 'rope', ...ropeView() });
 }
 
+function walkerSeesPlayer(w, p) {
+  if (!p || !p.joined || !p.alive || p.isSkin) return false;
+  const dx = p.x - w.x, dz = p.z - w.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist > CFG.SKIN_SIGHT || W.sightBlocked(w.x, w.y + 1.8, w.z, p.x, p.y + 1.6, p.z)) return false;
+  const aim = angleTo(w.x, w.z, p.x, p.z);
+  return Math.abs(Math.atan2(Math.sin(aim - w.rot), Math.cos(aim - w.rot))) < 1.18;
+}
+
+function nearestDeer(w) {
+  let best = null, bd = 180;
+  for (const d of deer) {
+    if (!d.alive || d.hidden || d.isSkin) continue;
+    const dist = Math.hypot(d.x - w.x, d.z - w.z);
+    if (dist < bd) { bd = dist; best = d; }
+  }
+  return [best, bd];
+}
+
+const SKIN_PHRASES = [
+  'sinto seu cheiro',
+  'estou com muito fome fome fome',
+  'eu gosto quando eles correm',
+  'nao tem onde se esconder',
+  'essa ilha é minha',
+];
+
+function broadcastSkinPhrase(w, chase) {
+  const text = SKIN_PHRASES[Math.floor(rnd() * SKIN_PHRASES.length)];
+  broadcast({ t: 'skinPhrase', sid: w.sid, text, chase: chase ? 1 : 0, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+}
+
+// Claws and leaps. Both show themselves first, and both can miss.
+function clawAt(w, target, t) {
+  w.hand = 1 - w.hand;
+  w.strike = { kind: 'claw', id: target.id, at: t + CFG.CLAW_WINDUP };
+  broadcast({ t: 'skinWind', sid: w.sid, k: 'claw', h: w.hand });
+}
+function lungeAt(w, target, t) {
+  w.lungeAt = t + CFG.LUNGE_CD + rnd() * 2.5;
+  w.strike = { kind: 'lunge', id: target.id, at: t + CFG.LUNGE_WINDUP };
+  broadcast({ t: 'skinWind', sid: w.sid, k: 'lunge', h: 0 });
+}
+function land(w, target) {
+  broadcast({ t: 'skinAttack', sid: w.sid, id: target.id });
+  damagePlayer(target, CFG.SKIN_DMG, null, 'skinwalker');
+}
+// returns false once it is over
+function updateStrike(w, dt, t) {
+  const s = w.strike, p = players.get(s.id);
+  w.mode = 'hunt';
+  w.bash = null;
+  const there = p && isHunter(p) && t >= p.protectUntil && W.cabinAt(w.x, w.z) === W.cabinAt(p.x, p.z);
+  const move = (speed, rot) => {
+    const steps = Math.max(1, Math.ceil((speed * dt) / 0.35));
+    for (let i = 0; i < steps; i++) {
+      const nx = w.x + Math.sin(rot) * speed * dt / steps, nz = w.z + Math.cos(rot) * speed * dt / steps;
+      if (W.height(nx, nz) < 0.3) return;
+      [w.x, w.z] = W.collideBody(nx, nz, w.rot, beastPlan(w), { beast: true, passes: 1 });
+    }
+  };
+  if (s.kind === 'claw') {
+    const d = there ? Math.hypot(p.x - w.x, p.z - w.z) : Infinity;
+    if (there) w.rot = turnToward(w.rot, angleTo(w.x, w.z, p.x, p.z), 2 * dt); // committed: step aside and it misses
+    if (d > 1.9) move(d < 6 ? 4.5 : 0, w.rot); // steps into the blow
+    w.y = W.footing(w.x, w.z);
+    if (t < s.at) return true;
+    const off = there ? angleTo(w.x, w.z, p.x, p.z) - w.rot : 0;
+    if (there && d < CFG.SKIN_REACH + 0.2 && Math.abs(p.y - w.y) < 2.6 && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) < CFG.CLAW_ARC && t - p.lastHurt > 0.5) land(w, p);
+    else broadcast({ t: 'skinAttack', sid: w.sid, id: 0 });
+    if (++w.swipes < CFG.CLAW_COMBO) w.attackCd = t + CFG.CLAW_AGAIN;
+    else { w.swipes = 0; w.attackCd = t + CFG.CLAW_REST; w.circleUntil = t + CFG.CLAW_REST * 0.85; w.sideDir = rnd() < 0.5 ? -1 : 1; }
+    return false;
+  }
+  if (t < s.at) {
+    if (there) w.rot = turnToward(w.rot, angleTo(w.x, w.z, p.x, p.z), 6 * dt);
+    w.y = W.footing(w.x, w.z);
+    return true;
+  }
+  if (!s.until) {
+    const d = p ? Math.hypot(p.x - w.x, p.z - w.z) : 6;
+    s.rot = p ? angleTo(w.x, w.z, p.x, p.z) : w.rot;
+    s.dur = Math.max(0.3, Math.min(0.68, (d + 1.2) / CFG.LUNGE_SPEED));
+    s.until = t + s.dur;
+    broadcast({ t: 'skinLeap', sid: w.sid, dur: r2(s.dur), x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+  }
+  if (t < s.until) {
+    w.rot = s.rot;
+    move(CFG.LUNGE_SPEED, s.rot);
+    w.y = W.footing(w.x, w.z) + Math.sin(Math.max(0, 1 - (s.until - t) / s.dur) * Math.PI) * 1.1;
+    if (there && !s.hit && Math.hypot(p.x - w.x, p.z - w.z) < CFG.LUNGE_HIT && Math.abs(p.y - w.y) < 2.6) { s.hit = true; land(w, p); s.until = Math.min(s.until, t + 0.08); }
+    return true;
+  }
+  w.y = W.footing(w.x, w.z);
+  w.v = 0;
+  if (t < s.until + (s.hit ? 0.35 : CFG.LUNGE_RECOVER)) return true;
+  w.attackCd = t + 0.2;
+  return false;
+}
+
 function updateWalker(w, dt, t) {
   // climbing through a doorway / window: finish the move no matter what
   if (w.climb) {
@@ -722,6 +881,11 @@ function updateWalker(w, dt, t) {
     w.x = w.climb.fx + (w.climb.ex - w.climb.fx) * k;
     w.z = w.climb.fz + (w.climb.ez - w.climb.fz) * k;
     w.y = W.height(w.x, w.z);
+    if (w.climb.flue) {
+      const c = W.CABINS[w.climb.c], i = Math.max(1, FLUE.findIndex((s) => s[0] >= k)), a = FLUE[i - 1], b = FLUE[i], f = (k - a[0]) / (b[0] - a[0]);
+      [w.x, w.z] = W.cabinToWorld(c, 0, a[1] + (b[1] - a[1]) * f);
+      w.y = k >= 1 ? W.footing(w.x, w.z) : Math.max(W.height(w.x, w.z), c.y + a[2] + (b[2] - a[2]) * f);
+    }
     w.mode = 'climb';
     if (k >= 1) w.climb = null;
     return;
@@ -764,10 +928,14 @@ function updateWalker(w, dt, t) {
     }
   }
 
-  if (t < w.stunUntil) { w.mode = 'stunned'; return; }
+  if (t < w.stunUntil) { w.mode = 'stunned'; w.strike = null; w.v = 0; return; }
+  if (w.strike) {
+    if (t < w.fleeUntil || w.downUntil) w.strike = null; // a bullet breaks it off
+    else { if (!updateStrike(w, dt, t)) w.strike = null; return; }
+  }
 
   let speed = 0, want = w.rot, gx = null, gz = null;
-  let target = null, td = Infinity;
+  let target = null, td = Infinity, drift = 0;
   if (t < w.fleeUntil && w.fleeFrom) {
     w.mode = 'flee';
     w.bash = null;
@@ -776,18 +944,48 @@ function updateWalker(w, dt, t) {
     gx = w.x + Math.sin(a) * 40; gz = w.z + Math.cos(a) * 40;
   } else {
     w.mode = 'hunt';
-    [target, td] = nearestPlayer(w.x, w.z, 1e9, (p) => isHunter(p) && t >= p.protectUntil);
+    if (t >= w.phraseAt) {
+      broadcastSkinPhrase(w, false);
+      w.phraseAt = t + 16 + rnd() * 22;
+    }
+    const prey = (p) => isHunter(p) && t >= p.protectUntil;
+    [target, td] = nearestPlayer(w.x, w.z, 1e9, prey);
+    if (!w.hunting) {
+      // after a natural nightfall it goes for the herd, until it notices a hunter or has had enough of deer
+      const seen = [...players.values()].find((p) => prey(p) && walkerSeesPlayer(w, p));
+      if (t > w.herdUntil || seen || td < CFG.SKIN_HEARING) w.hunting = true;
+      else { target = null; td = Infinity; }
+    }
     const bait = td > CFG.LURE_IGNORE ? smellBait(w) : null;
     if (bait) {
       // fresh meat. nothing else matters
       gx = bait.x; gz = bait.z;
       speed = CFG.SKIN_SPEED * 1.15;
       if (t > w.growlAt && td < 60) { w.growlAt = t + 3 + rnd() * 4; broadcast({ t: 'growl', sid: w.sid }); }
+    } else if (!w.hunting && t < w.feedUntil) {
+      w.bash = null; // head down in what it caught
+    } else if (!w.hunting) {
+      const [food, dist] = nearestDeer(w);
+      w.bash = null;
+      if (food && dist < 2.6) {
+        w.feedUntil = t + CFG.FEED_TIME;
+        broadcast({ t: 'bleat', x: r2(food.x), y: r2(food.y), z: r2(food.z) });
+        killDeer(food, null);
+      } else if (food) { gx = food.x; gz = food.z; speed = CFG.SKIN_SPEED * 1.25; } else speed = 1.5;
     } else if (!target) {
       speed = 1.5;
       want = w.rot + (rnd() - 0.5) * 0.4;
       w.bash = null;
     } else {
+      if (walkerSeesPlayer(w, target)) {
+        // it screams when it finds someone, not again and again while it has them in sight
+        if ((w.sawPlayerId !== target.id || t > w.sawUntil) && t > w.screamAt) {
+          w.screamAt = t + 8; w.phraseAt = t + 14 + rnd() * 16;
+          broadcastSkinPhrase(w, true);
+          broadcast({ t: 'skinSighting', sid: w.sid, id: target.id, x: r2(w.x), y: r2(w.y), z: r2(w.z) });
+        }
+        w.sawPlayerId = target.id; w.sawUntil = t + 12;
+      }
       if (td > 90 && t > w.teleportAt) {
         w.teleportAt = t + CFG.SKIN_TELEPORT_CD;
         // it doesn't walk the long way. it just... arrives. somewhere behind you.
@@ -802,13 +1000,17 @@ function updateWalker(w, dt, t) {
       gx = target.x; gz = target.z;
       speed = td < 25 ? CFG.SKIN_SPEED : CFG.SKIN_SPEED * 1.25;
       const sameRoom = W.cabinAt(w.x, w.z) === W.cabinAt(target.x, target.z);
-      if (sameRoom && td < CFG.SKIN_REACH && Math.abs(target.y - w.y) < 2.6 && t > w.attackCd && t - target.lastHurt > 0.5) {
-        w.attackCd = t + CFG.SKIN_ATTACK_CD;
-        broadcast({ t: 'skinAttack', sid: w.sid, id: target.id });
-        damagePlayer(target, CFG.SKIN_DMG, null, 'skinwalker');
-      }
-      if (sameRoom && td < CFG.SKIN_REACH - 0.5) speed = 0;
-      if (t > w.growlAt && td < 45) { w.growlAt = t + 4 + rnd() * 5; broadcast({ t: 'growl', sid: w.sid }); }
+      const level = Math.abs(target.y - w.y) < 2.6, outside = W.cabinAt(w.x, w.z) < 0, aim = angleTo(w.x, w.z, target.x, target.z);
+      const facing = Math.abs(Math.atan2(Math.sin(aim - w.rot), Math.cos(aim - w.rot)));
+      if (sameRoom && level && td < CFG.SKIN_REACH && t > w.attackCd) { clawAt(w, target, t); return; }
+      if (sameRoom && level && outside && td > CFG.LUNGE_MIN && td < CFG.LUNGE_MAX && facing < 0.4 && t > w.lungeAt && t > w.attackCd && !W.cramped(w.x, w.z)
+        && !W.sightBlocked(w.x, w.y + 1.8, w.z, target.x, target.y + 1.4, target.z)) { lungeAt(w, target, t); return; }
+      const watched = isHunter(target) && sees(target, w.x, w.y + 1.8, w.z, 0.6, 90);
+      if (sameRoom && t < w.circleUntil) { drift = w.sideDir * (td < 5.4 ? 2.5 : 1.45); speed = 5.5; } // backs off, circling
+      else if (sameRoom && td < CFG.SKIN_REACH - 0.6) speed = 0;
+      else if (outside && watched && td > 13 && td < 70) drift = Math.sin(t * 2.1 + w.sid) * 0.75; // hard to hit: it comes at you in swerves
+      // it only makes itself heard when it has been seen. otherwise it comes quietly
+      if (t > w.growlAt && td < 45 && (watched || !sameRoom)) { w.growlAt = t + 4 + rnd() * 5; broadcast({ t: 'growl', sid: w.sid }); }
     }
   }
   // poisoned: it slows down and starts to stagger well before it falls
@@ -818,8 +1020,13 @@ function updateWalker(w, dt, t) {
   // walls in the way? find a door or window — and break it if it has to
   if (gx !== null) {
     const step = siegeStep(w, gx, gz);
+    if (step && Math.hypot(W.CABINS[step.c].x - w.x, W.CABINS[step.c].z - w.z) < 18) {
+      if (w.siegeC !== step.c) { w.siegeC = step.c; w.siegeT = 0; }
+      w.siegeT += dt;
+    }
     if (!step) w.bash = null;
     else {
+      drift = 0;
       const dd = Math.hypot(step.fx - w.x, step.fz - w.z);
       if (dd < 0.9) {
         // line up square with the opening first, so it fits through
@@ -830,9 +1037,10 @@ function updateWalker(w, dt, t) {
         const lined = dd < 0.35 || Math.hypot(w.x - fx, w.z - fz) < 0.01;
         if (step.open) {
           if (!lined) return;
-          w.climb = { fx: w.x, fz: w.z, ex: step.ex, ez: step.ez, t0: t, dur: step.kind === 'door' ? CFG.CLIMB_DOOR : CFG.CLIMB_WINDOW };
+          w.climb = { fx: w.x, fz: w.z, ex: step.ex, ez: step.ez, t0: t, dur: step.kind === 'door' ? CFG.CLIMB_DOOR : step.kind === 'chimney' ? CFG.CLIMB_CHIMNEY : CFG.CLIMB_WINDOW, flue: step.kind === 'chimney', c: step.c };
+          if (w.climb.flue) w.siegeT = 0;
           w.bash = null;
-          broadcast({ t: 'climb', sid: w.sid, c: step.c, o: step.o });
+          broadcast({ t: 'climb', sid: w.sid, c: step.c, o: step.o, kind: step.kind });
           return;
         }
         if (!w.bash || w.bash.c !== step.c || w.bash.o !== step.o) {
@@ -854,22 +1062,35 @@ function updateWalker(w, dt, t) {
     if (W.cabinAt(w.x, w.z) < 0) [gx, gz] = routeAround(w.x, w.z, gx, gz);
     want = angleTo(w.x, w.z, gx, gz) + Math.sin(t * 2.6) * 0.7 * woozy;
     if (t < w.sidestepUntil) want += w.sideDir * 1.2;
+    else if (drift && Math.abs(drift) < 1) { want += drift; drift = 0; }
   }
 
-  w.rot = turnToward(w.rot, want, 7 * dt);
+  // it has weight: it needs a moment to get going, and slows down into a sharp turn
+  const turn = Math.abs(Math.atan2(Math.sin(want - w.rot), Math.cos(want - w.rot)));
+  if (turn > 0.9) speed *= 0.55;
+  w.v += Math.max(-CFG.SKIN_BRAKE * dt, Math.min(CFG.SKIN_ACCEL * dt, speed - w.v));
+  speed = w.v;
+  w.rot = turnToward(w.rot, want, (7 - Math.min(3, speed * 0.25)) * dt);
   const ox = w.x, oz = w.z;
-  if (speed > 0) {
+  if (speed > 0.05) {
     const steps = 3, plan = beastPlan(w);
     for (let i = 0; i < steps; i++) {
-      const nx = w.x + Math.sin(w.rot) * speed * dt / steps;
-      const nz = w.z + Math.cos(w.rot) * speed * dt / steps;
-      if (W.height(nx, nz) < 0.3) { w.rot += 1.5; break; }
+      const nx = w.x + Math.sin(w.rot + drift) * speed * dt / steps;
+      const nz = w.z + Math.cos(w.rot + drift) * speed * dt / steps;
+      if (W.height(nx, nz) < 0.3) { if (drift) w.sideDir *= -1; else w.rot += 1.5; break; }
       [w.x, w.z, w.rot] = W.collideBody(nx, nz, w.rot, plan, { beast: true, turn: true, passes: 1 });
     }
     // stuck detection -> sidestep around obstacles
     const moved = Math.hypot(w.x - ox, w.z - oz);
     if (moved < speed * dt * 0.3) w.stuckT += dt; else w.stuckT = Math.max(0, w.stuckT - dt);
     if (w.stuckT > 0.6) { w.stuckT = 0; w.sidestepUntil = t + 1.0 + rnd(); w.sideDir = rnd() < 0.5 ? -1 : 1; }
+    // wedged in a corner, head one way and body the other: it pulls itself free
+    if (!w.anchor || speed < 2 || Math.hypot(w.x - w.anchor.x, w.z - w.anchor.z) > 1.5) w.anchor = { x: w.x, z: w.z, t };
+    else if (t - w.anchor.t > 2) {
+      const [px, pz] = W.collide(w.x, w.z, 1.5, true);
+      if (Math.hypot(px - w.x, pz - w.z) > 0.05) { w.rot = angleTo(w.x, w.z, px, pz); w.x = px; w.z = pz; w.v = 0; }
+      w.anchor = null;
+    }
   }
   w.y = W.footing(w.x, w.z);
 }
@@ -1054,6 +1275,8 @@ function handleShoot(p, m) {
     if (Math.hypot(w.x - e[0], w.z - e[2]) > 6) return;
     send(p.ws, { t: 'hitConfirm', head: false, kind: 'skin' });
     if (w.downUntil || w.tied) return; // out cold or bound: it can't run, and bullets don't kill it
+    w.hunting = true; // now it knows about you
+    w.lungeAt = 0; // it comes back angry
     w.fleeUntil = t >= w.stunUntil ? t + CFG.SKIN_FLEE_TIME : w.stunUntil + CFG.SKIN_FLEE_TIME * 0.6;
     w.fleeFrom = { x: p.x, z: p.z };
     broadcast({ t: 'skinShot', by: p.name, x: r2(w.x), y: r2(w.y), z: r2(w.z) });

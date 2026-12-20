@@ -3,8 +3,13 @@
 import * as THREE from 'three';
 import { loft, tube, ball, loop, put, mirror, both, bake } from './shapes.js';
 import { hitbox } from './models.js';
+import { surface } from './surface.js';
 
-const HIDE_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0 });
+const FUR = { scale: [5, 5, 1.6], tint: 0.75, bump: 0.008 };
+const HIDE_MAT = surface(new THREE.MeshLambertMaterial({ vertexColors: true }), FUR);
+// dead skin stretched over bone: clammy, blotched, creased along the limbs
+const GAUNT = { scale: [2.2, 0.8, 2.2], tint: 1.15, bump: 0.022 };
+const GAUNT_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0 }), GAUNT);
 const WET_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.25, metalness: 0.05 });
 const CLOTH_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
 const LACED_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, emissive: 0x2c4a08, emissiveIntensity: 0.6 });
@@ -28,7 +33,7 @@ function joint(parent, x, y, z) {
 // `uncanny` is the skinwalker wearing the disguise. From afar it is just another deer; through the
 // scope the hide hangs off its ribs and spine, the neck is too long and stitched, the knees are
 // knobbly, the eyes are pale and face forward, the mouth is cut too wide and it never flags its tail.
-const COATS = [0xffffff, 0xe6d6c8, 0xffe2c4, 0xcbbfb4, 0xf2c9a6].map((color) => new THREE.MeshStandardMaterial({ vertexColors: true, color, roughness: 0.88, metalness: 0 }));
+const COATS = [0xffffff, 0xe6d6c8, 0xffe2c4, 0xcbbfb4, 0xf2c9a6].map((color) => surface(new THREE.MeshLambertMaterial({ vertexColors: true, color }), FUR));
 const D = {
   coat: 0x927050, back: 0x73563b, belly: 0xd8c6a8, white: 0xf3eee2, leg: 0x84654a, shin: 0x9c7d5e, hoof: 0x1d1814,
   nose: 0x15100e, ear: 0xc9a592, eye: 0x0b0706, antler: 0xc2b08a, tip: 0xf1e8cf, gaunt: 0x6b5340, scar: 0x3d2a1f, milk: 0xd9d6c0, tooth: 0xe6dcc0,
@@ -319,8 +324,8 @@ export function makeRopeCoil() {
 // arms that nearly drag on the ground, a torn hide over its back and eyes that glow. Nothing on it
 // is straight: the spine is a hook, the ribs are hoops, the antlers and claws all curl.
 const S = {
-  skin: 0x7d7468, shade: 0x40382f, sinew: 0x2b211c, bone: 0xd9cfb6, old: 0xa2957a, flesh: 0x7a1d17, gore: 0x3d0b09, hide: 0x4a3221, hide2: 0x2c1d13,
-  antler: 0x2f241b, tip: 0xa48f6b, claw: 0x100d0c, tooth: 0xeee4ca, pit: 0x060404,
+  skin: 0x5d5850, shade: 0x27231f, sinew: 0x1d1613, bone: 0x9b917c, old: 0x6f6653, flesh: 0x4c1512, gore: 0x260807, hide: 0x2f231a, hide2: 0x1a130e,
+  antler: 0x241c16, tip: 0x75684f, claw: 0x0c0a09, tooth: 0xb8ab8c, pit: 0x060404,
 };
 // hanging limbs: ry is depth, shaded on the back
 const LIMB = { up: [0, 0, 1], edge: [0, 0.9] };
@@ -334,9 +339,9 @@ function eyeGlowTexture() {
   c.width = c.height = 64;
   const x = c.getContext('2d');
   const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-  g.addColorStop(0, 'rgba(255,240,220,1)');
-  g.addColorStop(0.18, 'rgba(255,60,30,0.95)');
-  g.addColorStop(0.5, 'rgba(160,10,0,0.35)');
+  g.addColorStop(0, 'rgba(230,224,205,0.75)');
+  g.addColorStop(0.18, 'rgba(170,168,150,0.38)');
+  g.addColorStop(0.5, 'rgba(70,74,68,0.14)');
   g.addColorStop(1, 'rgba(0,0,0,0)');
   x.fillStyle = g;
   x.fillRect(0, 0, 64, 64);
@@ -567,13 +572,13 @@ const shinRopes = () => [-0.5, -0.44, -0.38].map((y, k) => loop([0, y, 0], 0.07,
 export const SKIN_SCALE = 1.3;
 const EYE_GEO = new THREE.SphereGeometry(0.026, 8, 6);
 // a bitten deer that became one is smaller and still has some of its rusty coat
-const TURNED_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, color: 0xf0b48c, roughness: 0.88 });
+const TURNED_MAT = surface(new THREE.MeshStandardMaterial({ vertexColors: true, color: 0xe0b596, roughness: 0.5 }), GAUNT);
 
 export function makeSkinwalker(turned = false) {
   const g = new THREE.Group();
   const root = joint(g, 0, 0, 0);
   root.scale.setScalar(SKIN_SCALE * (turned ? 0.86 : 1));
-  const p = (key, make, m = turned ? TURNED_MAT : HIDE_MAT) => part('sw-' + key, make, m);
+  const p = (key, make, m = turned ? TURNED_MAT : GAUNT_MAT) => part('sw-' + key, make, m);
 
   // ---- legs: hip -> knee (bends back) -> ankle -> hoof, like a deer's hind leg
   const legs = [];
@@ -636,8 +641,8 @@ export function makeSkinwalker(turned = false) {
   head.scale.setScalar(1.4);
   head.add(p('skull', walkerSkull));
   const eyes = [];
-  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff2a10, fog: false, toneMapped: false });
-  const glowMat = new THREE.SpriteMaterial({ map: eyeGlowTexture(), color: 0xff3a1a, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xc8c3ad, fog: false, toneMapped: false });
+  const glowMat = new THREE.SpriteMaterial({ map: eyeGlowTexture(), color: 0xaaa899, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false });
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(EYE_GEO, eyeMat);
     eye.position.set(s * 0.128, 0.108, 0.172);

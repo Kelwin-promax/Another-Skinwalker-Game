@@ -141,6 +141,71 @@ export class Sfx {
     }
   }
 
+  skinPhrase(text, pos) {
+    // A low, layered voice: formant oscillators under a stretched browser voice.
+    if (this.ctx) {
+      const c = this.ctx, t0 = c.currentTime;
+      const { node } = this._out(pos, 30, 0.72);
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 520; bp.Q.value = 1.8;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 920;
+      const e = c.createGain(); this._env(e, t0, 0.12, 0.48, 4.8);
+      lp.connect(bp); bp.connect(e); e.connect(node);
+      for (const [freq, detune, type] of [[82, -11, 'sawtooth'], [123, 7, 'sawtooth'], [164, -19, 'triangle']]) {
+        const o = c.createOscillator(); o.type = type;
+        o.frequency.setValueAtTime(freq, t0);
+        o.frequency.exponentialRampToValueAtTime(freq * 0.82, t0 + 4.6);
+        o.detune.value = detune;
+        const vib = c.createOscillator(); vib.frequency.value = 5.5 + Math.random() * 2;
+        const vg = c.createGain(); vg.gain.value = 14;
+        vib.connect(vg); vg.connect(o.frequency); vib.start(t0); vib.stop(t0 + 5);
+        o.connect(lp); o.start(t0); o.stop(t0 + 5);
+      }
+      const n = this._noise(4.8);
+      const ng = c.createGain(); ng.gain.value = 0.035;
+      const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 160;
+      n.connect(hp); hp.connect(ng); ng.connect(e);
+    }
+    // the spoken words carry no position of their own: they fade with distance, and far away only the drone is left
+    const L = this.listener, dist = pos && L ? Math.hypot(pos[0] - L.x, pos[1] - L.y, pos[2] - L.z) : 0;
+    const volume = 0.72 / (1 + dist / 45);
+    if (dist > 150) return;
+    if (window.ReactNativeWebView) { // the app's web view can't speak, the phone does it
+      window.ReactNativeWebView.postMessage(JSON.stringify({ t: 'say', text, volume }));
+    } else if ('speechSynthesis' in window) {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'pt-BR'; u.pitch = 0.42; u.rate = 0.58; u.volume = volume;
+      const voices = speechSynthesis.getVoices();
+      u.voice = voices.find(v => v.lang?.toLower?.().startsWith('pt')) || voices.find(v => /male|daniel|diego|guy/i.test(v.name)) || null;
+      speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+    }
+  }
+
+  // the breath it takes before it strikes
+  snarl(pos, long) {
+    if (!this.ctx) return;
+    const c = this.ctx, t0 = c.currentTime, dur = long ? 0.75 : 0.38;
+    const { node } = this._out(pos, 22, long ? 1 : 0.7);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 2.2;
+    bp.frequency.setValueAtTime(260, t0); bp.frequency.exponentialRampToValueAtTime(long ? 1500 : 900, t0 + dur);
+    const e = c.createGain(); this._env(e, t0, dur * 0.7, 0.9, dur);
+    const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(48, t0); o.frequency.linearRampToValueAtTime(95, t0 + dur);
+    const n = this._noise(dur), ng = c.createGain(); ng.gain.value = 0.8;
+    o.connect(bp); n.connect(ng); ng.connect(bp); bp.connect(e); e.connect(node);
+    o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+
+  agonizingSighting(pos) {
+    if (!this.ctx) return;
+    this.scream(pos, true);
+    const c = this.ctx, t0 = c.currentTime;
+    const { node } = this._out(pos, 80, 1);
+    const n = this._noise(1.8);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 4;
+    const e = c.createGain(); this._env(e, t0, 0.015, 0.8, 1.8);
+    n.connect(bp); bp.connect(e); e.connect(node);
+  }
+
   growl(pos) {
     if (!this.ctx) return;
     const c = this.ctx, t0 = c.currentTime;
@@ -467,6 +532,20 @@ export class Sfx {
     if (I > 0.85 && s === 0 && bar % 2 === 0) this._braam(t, root - 12);
     // a rising hiss into the turnaround
     if (I > 0.5 && bar === 3 && s === 0) this._riser(t, (60 / (82 + 70 * I)) * 4, 0.1 + I * 0.1);
+    // close-range respiratory terror
+    if (I > 0.82 && s === 0) this._breath(t, 0.18 + I * 0.22);
+  }
+
+  _breath(t, vol) {
+    const c = this.ctx;
+    const n = c.createBufferSource(); n.buffer = this.noise; n.start(t, Math.random(), 1.2);
+    const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 950; bp.Q.value = 2.5;
+    const e = c.createGain();
+    e.gain.setValueAtTime(0.0001, t);
+    e.gain.exponentialRampToValueAtTime(vol, t + 0.28);
+    e.gain.exponentialRampToValueAtTime(vol * 0.35, t + 0.65);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + 1.15);
+    n.connect(bp); bp.connect(e); e.connect(this.mBus);
   }
 
   _kick(t, vol, dub) {

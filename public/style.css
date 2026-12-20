@@ -56,9 +56,12 @@ canvas { display: block; }
 #rifleState.cycling { color: #e8b04a; }
 #trappedMsg { position: absolute; bottom: 120px; width: 100%; text-align: center; color: #ff5c4a; font-weight: 800; font-size: 22px; }
 
-#vignette { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45)); }
+#vignette { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,.6)); }
+#grain { position: fixed; inset: -80px; pointer-events: none; z-index: 3; opacity: .07; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.4 -.35'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E"); animation: grain .5s steps(1) infinite; }
+@keyframes grain { 0% { transform: translate(0,0); } 25% { transform: translate(-47px,31px); } 50% { transform: translate(38px,-52px); } 75% { transform: translate(-23px,-61px); } }
+@media (pointer: coarse) { #grain { display: none; } }
 #damage { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: radial-gradient(ellipse at center, transparent 40%, rgba(170,0,0,.75)); opacity: 0; }
-#fear { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: radial-gradient(ellipse at center, transparent 35%, rgba(60,0,0,.9)); opacity: 0; }
+#fear { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: radial-gradient(ellipse at center, transparent 30%, rgba(0,0,0,.95)); opacity: 0; }
 
 #scoreboard { position: fixed; left: 50%; top: 18%; transform: translateX(-50%); z-index: 8; background: rgba(10,10,12,.85); padding: 16px 24px; border: 1px solid #444; min-width: 520px; }
 #scoreboard h2 { margin: 0 0 10px; letter-spacing: 4px; font-size: 16px; }

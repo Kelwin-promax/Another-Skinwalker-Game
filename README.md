@@ -1,6 +1,6 @@
 # Skinwalker Island
 
-A multiplayer, low-poly, first-person deer hunting game built with **three.js** and a **Node.js WebSocket** server.
+A multiplayer, first-person deer hunting game built with **three.js** and a **Node.js WebSocket** server.
 
 Hunters are stranded on an island with two big cabins. Each hunter has a sniper rifle with infinite ammo and bear traps. You can work together or shoot each other. One of the deer is a **skinwalker** in disguise, and its bite turns other deer into more of them.
 
@@ -28,9 +28,12 @@ Hunters are stranded on an island with two big cabins. Each hunter has a sniper 
   5. Take the **rope** that hangs in one of the two cabins (hold `G`) and **tie it up** while it is down (hold `G`).
   6. **One hunter has to keep looking at it until dawn**, from up to 40 m and with nothing in the way. Then it is captured for good. If everyone looks away the rope strains and, after a few seconds, **snaps**: it escapes, and no skinwalker falls for the bait again for the rest of the match.
 - **Everything is solid.** Hunters, deer and skinwalkers have bodies as long as they look: heads, antlers, legs and rifle barrels stay out of walls, furniture, trunks, rocks, bushes and each other. Close to a wall the rifle points up and you can't aim. Skinwalkers go down on all fours under low branches, on the porch and indoors, and squeeze through windows lying flat. Only leaves are soft.
+- **Two kinds of night.** When night falls by itself, the skinwalker feeds on the herd first, for about a quarter of a minute, and only then comes looking for the hunters. If it sees you, hears you within 55 m or gets shot, it comes at once. After 4 wrong kills it hunts you straight away. You hear it whisper in Portuguese, and scream when it finds someone.
+- **The chimney** is its last resort: when a barred cabin holds for too long, or the hunters keep watching the way in, it climbs over the roof and comes down the fireplace. Soot falling into the fire is the warning. Watch the back wall and it won't try.
 - Bear traps also catch other hunters (25 damage, and they can't move for 3 seconds). Your own traps don't catch you.
 - Day tells: the skinwalker never grazes, it stops to stare at hunters, it ignores gunshots, and it bolts unnaturally fast if you get close, with its tail down (a real deer raises it). Through the scope you can also see it is wearing a hide that doesn't fit: ribs and spine showing, a neck that is too long and stitched, swollen knees, forward-facing eyes and a mouth with too many teeth. Turned hunters in deer form have none of that.
-- Every hunter has a flashlight that never runs out, and stamina is unlimited.
+- **How it fights.** It shows every blow before it lands. Up close an arm goes up and comes down a third of a second later: step aside or back and it misses. After three quick swipes it backs off for a moment and circles. It is slightly faster than you, so running in a straight line only buys time. From 5 to 15 m, in the open, it crouches, snarls and **leaps** at where you are standing; if it misses it sprawls for a moment. It drops to all fours to run, swerves when you are watching it come, and makes no sound when you are not.
+- Every hunter has a wide flashlight that never runs out, and stamina is unlimited.
 - **Health regenerates** once you have gone 8 seconds without taking damage.
 - **Cabin sieges.** Doors can be **barred** from either side (`R`). When its prey is inside a cabin, the skinwalker walks around to the weakest way in and **smashes through doors and windows**: it rears up and slams the door, or reaches through the window and rips the boards off. Doors and windows show the damage as cracks, splinters, missing planks, shattered glass and boards hanging off one nail. Close to giving way, they shake on their own and the HUD flashes a warning. When a window breaks it climbs in, and a smashed door just lets it walk in. Shoot it (it runs off) and trap it (it's stunned) until dawn, when the island repairs every door and window. Bullets go through doors and boarded windows.
 - **One last life.** A turned hunter who gets killed comes back as a normal hunter, but only once. Die again and you're out: you watch the other hunters in third person (click to switch). If no hunters are left, the skinwalkers win.
@@ -81,6 +84,7 @@ shared/world.js      deterministic island (terrain, cabins, trees, collisions), 
 public/index.html    menu + HUD
 public/js/main.js    client: input, movement, shooting, networking, HUD
 public/js/world3d.js terrain, water, forest, sky, lighting
+public/js/surface.js  procedural textures, foliage, grass wind and the colour grade
 public/js/creatures.js deer, skinwalkers, claws, carcass remains, meat and rope
 public/js/shapes.js  smooth lofted shapes the creatures are sculpted from
 public/js/models.js  low-poly hunters, rifle, traps, cabins

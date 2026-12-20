@@ -1,12 +1,14 @@
 // Low-poly models built from primitives (no external assets needed). Animals and monsters live in creatures.js.
 import * as THREE from 'three';
 import * as W from '/shared/world.js';
+import { surface } from './surface.js';
 
 const matCache = new Map();
 export function mat(color, opts = {}) {
   const key = color + '|' + JSON.stringify(opts);
   if (!matCache.has(key)) {
-    matCache.set(key, new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.9, metalness: 0, ...opts }));
+    const m = opts.metalness || opts.roughness ? new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.9, metalness: 0, ...opts }) : new THREE.MeshLambertMaterial({ color, flatShading: true, ...opts });
+    matCache.set(key, surface(m, opts.metalness ? { scale: [2, 2, 2], tint: 0.45, bump: 0.002 } : { scale: [0.8, 0.8, 0.8], tint: 0.6, bump: 0.02 }));
   }
   return matCache.get(key);
 }
@@ -34,7 +36,8 @@ export function hitbox(w, h, d, x, y, z, data) {
 // ------------------------------------------------------------------ rifle
 export function makeRifle() {
   const g = new THREE.Group();
-  const wood = 0x7a4a26, metal = 0x3a3e44, dark = 0x23262b;
+  // oiled walnut, the grain running down the stock
+  const wood = surface(new THREE.MeshStandardMaterial({ color: 0x4a2f1c, roughness: 0.5 }), { scale: [5, 5, 0.5], tint: 0.9, bump: 0.0006 }), metal = 0x3a3e44, dark = 0x23262b;
   g.add(box(0.07, 0.13, 0.36, wood, 0, -0.035, 0.26));
   g.add(box(0.065, 0.06, 0.32, wood, 0, -0.03, -0.12));
   g.add(box(0.06, 0.08, 0.36, metal, 0, 0.02, -0.02, { metalness: 0.6, roughness: 0.4 }));
@@ -401,38 +404,38 @@ export function makeTrap(mine) {
 
 // ------------------------------------------------------------------ cabin
 const CABIN_MATS = {
-  log: 0x7a4b2a, post: 0x553620, floor: 0x8c6239, roofwood: 0x4b3a2e, stone: 0x77736b,
-  wood: 0x9a6b3f, cloth: 0x7a2e2e, crate: 0xa07840, rug: 0x6b2d2d,
+  log: 0x4d3a2b, post: 0x3a2b20, floor: 0x4e3d2e, roofwood: 0x2e2620, stone: 0x4b4843,
+  wood: 0x5b4532, cloth: 0x4a2422, crate: 0x5e4a30, rug: 0x402020,
 };
+// boards with the grain running along them
+const BOARDS = new Set(['floor', 'wood', 'crate', 'roofwood']), grains = new Map();
+function grain(color, alongX) {
+  const k = color + (alongX ? 'x' : 'z');
+  if (!grains.has(k)) grains.set(k, surface(new THREE.MeshLambertMaterial({ color }), { scale: alongX ? [0.18, 1.5, 1.5] : [1.5, 1.5, 0.18], tint: 1, bump: 0.03 }));
+  return grains.get(k);
+}
 export function makeCabin(c) {
   const g = new THREE.Group();
   g.position.set(c.x, c.y, c.z);
   g.rotation.y = c.rot;
   const solids = [];
+  const logMat = surface(new THREE.MeshLambertMaterial({ color: CABIN_MATS.log }), { scale: [0.25, 1.6, 0.25], tint: 1, bump: 0.03, logs: c.y });
   for (const p of W.CABIN_PARTS) {
     if (p.mat === 'none') continue;
     let m;
     if (p.mat === 'ember') m = box(p.w, p.y1 - p.y0, p.d, new THREE.MeshBasicMaterial({ color: 0xff6a1a }), p.x, (p.y0 + p.y1) / 2, p.z);
-    else m = box(p.w, p.y1 - p.y0, p.d, CABIN_MATS[p.mat] ?? 0x888888, p.x, (p.y0 + p.y1) / 2, p.z);
+    else m = box(p.w, p.y1 - p.y0, p.d, p.mat === 'log' ? logMat : BOARDS.has(p.mat) ? grain(CABIN_MATS[p.mat], p.w > p.d) : CABIN_MATS[p.mat] ?? 0x888888, p.x, (p.y0 + p.y1) / 2, p.z);
     g.add(m);
     solids.push(m);
   }
-  // log stripes on the outside walls for texture
-  const stripeMat = mat(0x5e3a20);
   const W2 = W.CABIN_W / 2, D2 = W.CABIN_D / 2;
-  for (let y = 0.5; y < W.CABIN_H; y += 0.55) {
-    for (const s of [-1, 1]) {
-      g.add(box(W.CABIN_W + 0.1, 0.06, 0.06, stripeMat, 0, y, s * (D2 + 0.01)));
-      g.add(box(0.06, 0.06, W.CABIN_D + 0.1, stripeMat, s * (W2 + 0.01), y, 0));
-    }
-  }
   // roof
   const H = W.CABIN_H, R = W.ROOF_RISE, over = 0.9;
   const slope = R / D2;
   const s = D2 + over;
   const len = s * Math.sqrt(1 + slope * slope);
   const ang = Math.atan(slope);
-  const roofMat = mat(0x3d3029);
+  const roofMat = grain(0x2b2622, false);
   for (const side of [-1, 1]) {
     const slab = box(W.CABIN_W + 1.4, 0.28, len, roofMat, 0, 0, 0);
     slab.rotation.x = side * ang;
@@ -446,7 +449,7 @@ export function makeCabin(c) {
   const gGeo = new THREE.ExtrudeGeometry(shape, { depth: W.WALL_T, bevelEnabled: false });
   gGeo.rotateY(Math.PI / 2);
   for (const side of [-1, 1]) {
-    const gm = new THREE.Mesh(gGeo, mat(CABIN_MATS.log));
+    const gm = new THREE.Mesh(gGeo, logMat);
     gm.castShadow = gm.receiveShadow = true;
     gm.position.set(side > 0 ? W2 - W.WALL_T : -W2, H, 0);
     g.add(gm);
