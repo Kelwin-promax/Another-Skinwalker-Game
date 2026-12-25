@@ -1,4 +1,4 @@
-// Sounds are synthesized with WebAudio, except the chase music and the skinwalker's scream (public/audio).
+// Sounds are synthesized with WebAudio, except recorded chase tracks and the skinwalker's scream (public/audio).
 const SCARY_FROM = 5.5, SCARY_VOL = 1.25;
 // the chase music is played slower than recorded, so it sounds deeper and heavier (0.8 = about 4 semitones down)
 const MUSIC_RATE = 0.8;
@@ -491,7 +491,7 @@ export class Sfx {
   // At its end the bad part takes over on a loop (sample-exact, so there is no seam) until the chase is over.
   _tracks(I) {
     const c = this.ctx, now = c.currentTime;
-    const chase = this._musicOn && I > 0.02 && this.chased;
+    const chase = this._musicOn && !this.cabinAudioActive && I > 0.02 && this.chased;
     if (chase && !this.scary) {
       const g = c.createGain(); g.gain.value = SCARY_VOL; g.connect(this.tBus);
       const t0 = now + 0.03;
@@ -506,10 +506,11 @@ export class Sfx {
       this.scary.g.gain.cancelScheduledValues(now);
       this.scary.g.gain.setTargetAtTime(SCARY_VOL, now, 0.15);
     } else if (!chase && this.scary) {
-      if (!this.scary.endAt) {
-        this.scary.endAt = now + 3.5;
+      const fade = this.cabinAudioActive ? 0.25 : 3.5;
+      if (!this.scary.endAt || this.scary.endAt > now + fade) {
+        this.scary.endAt = now + fade;
         this.scary.g.gain.cancelScheduledValues(now);
-        this.scary.g.gain.setTargetAtTime(0, now, 0.8);
+        this.scary.g.gain.setTargetAtTime(0, now, this.cabinAudioActive ? 0.08 : 0.8);
       } else if (now > this.scary.endAt) {
         for (const s of this.scary.srcs) { try { s.stop(); } catch { /* already over */ } }
         this.scary.g.disconnect();
@@ -544,11 +545,62 @@ export class Sfx {
   // ostinato, ticking hats, dissonant string stabs, tremolo violins and brass "braams". Everything speeds
   // up and thickens with intensity (0 = silence, 0.2 = night dread, 1 = it's right behind you).
   // `chased`: a skinwalker is after this player right now.
-  setChase(i, chased = false) { this.intensity = i; this.chased = chased; }
+  setChase(i, chased = false, cabinChased = false) {
+    this.intensity = i;
+    this.chased = chased;
+    this.cabinChased = cabinChased;
+  }
+
+  _updateCabinAudio() {
+    const requested = this._musicOn && this.cabinChased;
+    if (!requested) this.cabinAudioBlocked = false;
+    const active = requested && !this.cabinAudioBlocked;
+    if (active === this.cabinAudioActive) return;
+    this.cabinAudioActive = active;
+    const c = this.ctx, now = c.currentTime, gain = this.cabinAudioGain.gain;
+    gain.cancelScheduledValues(now);
+    if (active) {
+      clearTimeout(this.cabinPauseTimer);
+      this.cabinPauseTimer = 0;
+      if (this.cabinAudio.paused && !this.cabinAudioBlocked) {
+        this.cabinAudio.currentTime = 0;
+        const failed = (error) => {
+          this.cabinAudioBlocked = true;
+          console.warn('Cabin chase audio could not be played:', error);
+        };
+        try {
+          const playing = this.cabinAudio.play();
+          if (playing && typeof playing.catch === 'function') playing.catch(failed);
+        } catch (error) {
+          failed(error);
+        }
+      }
+      gain.setTargetAtTime(0.85, now, 0.25);
+      return;
+    }
+
+    gain.setTargetAtTime(0, now, 0.2);
+    this.cabinPauseTimer = setTimeout(() => {
+      this.cabinPauseTimer = 0;
+      if (this.cabinAudioActive) return;
+      this.cabinAudio.pause();
+      this.cabinAudio.currentTime = 0;
+    }, 800);
+  }
 
   _musicSetup() {
     const c = this.ctx;
     this._loadRecordings();
+    this.cabinAudio = new Audio('audio/cabin-chase.mp3');
+    this.cabinAudio.preload = 'auto';
+    this.cabinAudio.loop = true;
+    this.cabinAudioActive = false;
+    this.cabinAudioBlocked = false;
+    this.cabinPauseTimer = 0;
+    this.cabinAudioGain = c.createGain();
+    this.cabinAudioGain.gain.value = 0;
+    c.createMediaElementSource(this.cabinAudio).connect(this.cabinAudioGain);
+    this.cabinAudioGain.connect(this.master);
     this.mBus = c.createGain();
     this.mBus.gain.value = 0;
     const comp = c.createDynamicsCompressor();
@@ -592,7 +644,8 @@ export class Sfx {
   _sched() {
     const c = this.ctx;
     if (!c || c.state !== 'running') return;
-    const I = this._musicOn ? this.intensity : 0;
+    this._updateCabinAudio();
+    const I = this._musicOn && !this.cabinAudioActive ? this.intensity : 0;
     const now = c.currentTime;
     if (this.trackReady) {
       this._tracks(I);

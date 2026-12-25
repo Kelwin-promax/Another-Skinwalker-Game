@@ -2,6 +2,7 @@
 import express from 'express';
 import http from 'http';
 import path from 'path';
+import { randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import * as W from './shared/world.js';
@@ -17,6 +18,7 @@ const CFG = {
   DEER_COUNT: 80,            // a big herd: harder to tell which one is wrong
   DEER_RESPAWN: 35,
   PLAYER_RESPAWN: 5,
+  RECONNECT_GRACE: 45,
   MAX_TRAPS: 3,              // active traps per player
   SHOT_COOLDOWN: 1.0,        // server-side min time between shots (client uses 1.4)
   BODY_DMG: 55,
@@ -127,6 +129,7 @@ const COLORS = [0x3d7bd9, 0xd94b3d, 0x3dba5a, 0xd9b23d, 0x9a4fd9, 0x3dc7d9, 0xd9
 
 // ------------------------------------------------------------------ state
 const players = new Map();
+const resumeSessions = new Map();
 let nextId = 1;
 const deer = [];
 const traps = new Map();
@@ -162,10 +165,16 @@ function makeWalker(d, original) {
 }
 
 // ------------------------------------------------------------------ net helpers
-function send(ws, msg) { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+function sendText(ws, text) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(text, (error) => {
+    if (error) console.warn('WebSocket send failed:', error.message);
+  });
+}
+function send(ws, msg) { sendText(ws, JSON.stringify(msg)); }
 function broadcast(msg, except) {
   const s = JSON.stringify(msg);
-  for (const p of players.values()) if (p.ws !== except && p.ws.readyState === 1 && p.joined) p.ws.send(s);
+  for (const p of players.values()) if (p.ws !== except && p.joined) sendText(p.ws, s);
 }
 function roster() {
   return [...players.values()].filter((p) => p.joined).map((p) => ({
@@ -1619,8 +1628,9 @@ function checkPlayerTraps(t) {
 wss.on('connection', (ws) => {
   const id = nextId++;
   const sp = spawnPoint();
-  const p = {
+  let p = {
     id, ws, joined: false, name: 'Hunter' + id, color: COLORS[id % COLORS.length],
+    resumeToken: randomBytes(24).toString('base64url'),
     x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, pitch: 0, crouch: false, flash: false, scoped: false, moving: false,
     hp: 100, alive: false, respawnAt: 0, lastShot: 0, trappedUntil: 0, protectUntil: 0,
     kills: 0, deaths: 0, deerKills: 0, skinKills: 0, lastChat: 0,
@@ -1631,21 +1641,35 @@ wss.on('connection', (ws) => {
   players.set(id, p);
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('error', (error) => console.warn(`WebSocket error for connection ${id}:`, error.message));
 
   ws.on('message', (raw) => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
     if (m.t === 'join' && !p.joined) {
-      p.name = String(m.name || '').replace(/[^\w \-\.]/g, '').trim().slice(0, 16) || 'Hunter' + id;
-      p.joined = true; p.alive = true; p.hp = 100;
+      const saved = typeof m.resume === 'string' ? resumeSessions.get(m.resume) : null;
+      const resumed = !!saved && saved.expires > now();
+      if (resumed) {
+        players.delete(id);
+        resumeSessions.delete(m.resume);
+        p = saved.player;
+        p.ws = ws;
+        p.hasHerd = false;
+        players.set(p.id, p);
+      } else {
+        p.name = String(m.name || '').replace(/[^\w \-\.]/g, '').trim().slice(0, 16) || 'Hunter' + id;
+        p.alive = true; p.hp = 100;
+      }
+      p.joined = true;
       p.partial = !!m.partial;
       send(ws, {
-        t: 'welcome', id, color: p.color, spawn: sp, cfg: { maxTraps: CFG.MAX_TRAPS, misses: CFG.MISSES_FOR_NIGHT },
+        t: 'welcome', id: p.id, color: p.color, spawn: resumed ? { x: p.x, y: p.y, z: p.z, yaw: p.yaw } : sp,
+        resumed, resumeToken: p.resumeToken, cfg: { maxTraps: CFG.MAX_TRAPS, misses: CFG.MISSES_FOR_NIGHT },
         traps: [...traps.values()].map(trapView), bars: barView(), carcasses: [...carcasses.values()].map(carcassView), rope: ropeView(), ...phaseInfo(),
       });
       sendRoster();
-      broadcast({ t: 'chat', sys: true, text: `${p.name} washed up on the island.` });
+      broadcast({ t: 'chat', sys: true, text: resumed ? `${p.name} returned to the island.` : `${p.name} washed up on the island.` });
       return;
     }
     if (!p.joined) return;
@@ -1682,10 +1706,23 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    dropCargo(p);
-    players.delete(id);
-    for (const tr of [...traps.values()]) if (tr.owner === id) { traps.delete(tr.id); broadcast({ t: 'trapRemove', id: tr.id }); }
-    if (p.joined) { broadcast({ t: 'chat', sys: true, text: `${p.name} vanished.` }); sendRoster(); checkHuntersLeft(); }
+    if (p.ws !== ws) return;
+    players.delete(p.id);
+    if (!p.joined) return;
+    p.act = null;
+    const session = { player: p, expires: now() + CFG.RECONNECT_GRACE };
+    resumeSessions.set(p.resumeToken, session);
+    sendRoster();
+    const expiry = setTimeout(() => {
+      if (resumeSessions.get(p.resumeToken) !== session) return;
+      resumeSessions.delete(p.resumeToken);
+      dropCargo(p);
+      for (const tr of [...traps.values()]) if (tr.owner === p.id) { traps.delete(tr.id); broadcast({ t: 'trapRemove', id: tr.id }); }
+      broadcast({ t: 'chat', sys: true, text: `${p.name} vanished.` });
+      sendRoster();
+      checkHuntersLeft();
+    }, CFG.RECONNECT_GRACE * 1000);
+    expiry.unref?.();
   });
 });
 
@@ -1772,9 +1809,9 @@ setInterval(() => {
   let whole;
   for (const p of players.values()) {
     if (!p.joined || p.ws.readyState !== 1) continue;
-    if (p.partial && p.hasHerd) { p.ws.send(part); continue; }
+    if (p.partial && p.hasHerd) { sendText(p.ws, part); continue; }
     p.hasHerd = true;
-    p.ws.send(whole ??= JSON.stringify({ ...snap, D: [...herd.values()] }));
+    sendText(p.ws, whole ??= JSON.stringify({ ...snap, D: [...herd.values()] }));
   }
 }, TICK * 1000);
 

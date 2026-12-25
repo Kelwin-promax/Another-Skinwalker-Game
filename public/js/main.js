@@ -192,8 +192,8 @@ const me = {
   form: 'human', isSkin: false, infectedDays: null, stunUntil: 0,
   lastLife: false, spectator: false, specId: 0,
 };
-let joined = false, locked = false, chatting = false, reloadOnPlay = false;
-const net = { ws: null, sendT: 0 };
+let joined = false, locked = false, chatting = false, wantsConnection = false, retryTimer = 0, retryDelay = 1000;
+const net = { ws: null, sendT: 0, resume: null };
 const phase = { night: false, left: 300, misses: 0, need: 4, skins: 1 };
 const inv = { meat: 0, dosed: 0, rope: 0 };
 const ropeAt = { c: 0, up: 0, spoiled: false }; // spoiled: one tore loose, no skinwalker takes the bait again
@@ -1225,17 +1225,26 @@ function onMsg(m) {
   switch (m.t) {
     case 'welcome':
       me.id = m.id; me.color = m.color; joined = true;
+      retryDelay = 1000;
+      net.resume = m.resumeToken || net.resume;
       phase.night = m.phase === 'night'; phase.left = m.left; phase.misses = m.misses; phase.need = m.need;
       nightF = phase.night ? 1 : 0;
+      if (m.resumed) {
+        for (const id of traps.keys()) removeTrap(id);
+        clearCorpses();
+      }
       for (const t of m.traps) addTrap(t);
       for (const c of m.carcasses || []) addCarcass(c, true);
       ropeAt.spoiled = !!m.spoiled;
       if (m.rope) setRope(m.rope);
       applyBars(m.bars || []);
-      spawnAt(m.spawn);
+      if (m.resumed) {
+        me.pos.set(m.spawn.x, m.spawn.y, m.spawn.z);
+        me.yaw = m.spawn.yaw;
+      } else spawnAt(m.spawn);
       $('menu').classList.add('hidden');
       $('hud').classList.remove('hidden');
-      showCenter(phase.night ? 'NIGHT' : 'DAY ' + m.round, phase.night ? 'Something is hunting. Find light.' : 'Somewhere in the herd, something is only pretending to be a deer.', phase.night ? '#ff4a3a' : '#fff', 5);
+      if (!m.resumed) showCenter(phase.night ? 'NIGHT' : 'DAY ' + m.round, phase.night ? 'Something is hunting. Find light.' : 'Somewhere in the herd, something is only pretending to be a deer.', phase.night ? '#ff4a3a' : '#fff', 5);
       break;
     case 's': applySnap(m); break;
     case 'roster':
@@ -1636,34 +1645,52 @@ function play() {
   sfx.init();
   const name = $('nameInput').value.trim() || 'Hunter';
   localStorage.setItem('swi-name', name);
-  if (reloadOnPlay) { sessionStorage.setItem('swi-autoplay', '1'); location.reload(); return; }
   lockPointer();
-  if (net.ws) return;
+  if (net.ws || wantsConnection) return;
+  wantsConnection = true;
+  retryDelay = 1000;
+  connectSocket(name);
+}
+function connectSocket(name) {
+  if (!wantsConnection || net.ws) return;
   $('status').textContent = 'Connecting… (a sleeping server can take ~30s to wake up)';
   $('playBtn').disabled = true;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`);
   net.ws = ws;
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name, partial: true }));
-  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } onMsg(m); };
+  let welcomed = false;
+  const helloTimeout = setTimeout(() => { if (!welcomed && ws.readyState < WebSocket.CLOSING) ws.close(); }, 20000);
+  ws.onopen = () => {
+    if (net.ws !== ws || !wantsConnection) return;
+    ws.send(JSON.stringify({ t: 'join', name, partial: true, resume: net.resume }));
+  };
+  ws.onmessage = (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.t === 'welcome') { welcomed = true; clearTimeout(helloTimeout); }
+    onMsg(m);
+  };
+  ws.onerror = () => { if (ws.readyState < WebSocket.CLOSING) ws.close(); };
   ws.onclose = () => {
+    clearTimeout(helloTimeout);
+    if (net.ws !== ws) return;
     net.ws = null;
-    $('playBtn').disabled = false;
-    if (joined) {
-      joined = false; reloadOnPlay = true;
-      document.exitPointerLock?.();
-      $('menu').classList.remove('hidden');
-      $('hud').classList.add('hidden');
-      $('pause').classList.add('hidden');
-      $('status').textContent = 'Disconnected from the island. Press PLAY to rejoin.';
-    } else $('status').textContent = 'Could not reach the server. Try again.';
+    joined = false;
+    document.exitPointerLock?.();
+    $('menu').classList.remove('hidden');
+    $('hud').classList.add('hidden');
+    $('pause').classList.add('hidden');
+    if (!wantsConnection) { $('playBtn').disabled = false; return; }
+    const delay = retryDelay;
+    retryDelay = Math.min(retryDelay * 2, 15000);
+    $('status').textContent = `Connection interrupted. Reconnecting in ${Math.ceil(delay / 1000)}s…`;
+    retryTimer = setTimeout(() => {
+      retryTimer = 0;
+      connectSocket(name);
+    }, delay);
   };
 }
 $('playBtn').addEventListener('click', play);
 $('nameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') play(); e.stopPropagation(); });
-if (sessionStorage.getItem('swi-autoplay')) {
-  sessionStorage.removeItem('swi-autoplay');
-  $('status').textContent = 'Click PLAY to jump back in.';
-}
 
 // ------------------------------------------------------------------ input
 renderer.domElement.addEventListener('click', () => { if (joined && !locked && !chatting) lockPointer(); });
@@ -2257,15 +2284,18 @@ function step(dt) {
   // being chased: one of them is hunting and close, or has found this player and is still on its way
   if (joined && !matchOver && phase.night && !me.isSkin && me.alive) {
     let chased = clockT - lastHurtT < 4 || clockT - lastBashNear < 3 || searchingMe.size > 0;
+    let cabinChased = false;
+    const playerCabin = me.hidden ? me.hidden.c : W.cabinAt(me.pos.x, me.pos.z, 12);
     for (const e of skins.values()) {
-      if (chased || me.hidden) break;
       if (e.mode !== 0 && e.mode !== 3 && e.mode !== 4) continue; // hunting, smashing in, climbing in
       const d = Math.hypot(e.x - me.pos.x, e.z - me.pos.z);
-      if (d < 24 || (d < 80 && clockT - sightedMeT < 14)) chased = true;
+      if (!me.hidden && (d < 24 || (d < 80 && clockT - sightedMeT < 14))) chased = true;
+      if (playerCabin >= 0 && d < 40 && W.cabinAt(e.x, e.z, 12) === playerCabin) cabinChased = true;
     }
-    if (chased) chaseUntil = clockT + 5;
+    if (chased || cabinChased) chaseUntil = clockT + 5;
+    sfx.setChase(musicI, clockT < chaseUntil, cabinChased);
   } else chaseUntil = -99;
-  sfx.setChase(musicI, clockT < chaseUntil);
+  if (!joined || matchOver || !phase.night || me.isSkin || !me.alive) sfx.setChase(musicI, false, false);
 
   if (joined) {
     updateHud(dt);
